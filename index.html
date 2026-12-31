@@ -1,0 +1,373 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Rose Manor: Death of the Gardener</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body data-view="laptop">
+  <!-- Candlelit Storm Rain Backdrop -->
+  <canvas id="rain-canvas" aria-hidden="true"></canvas>
+
+  <!-- Top Persistent Command Header: Only Enlarged Title + Sequential Acts -->
+  <header id="top-bar" class="top-bar hidden">
+    <div class="brand-cluster" id="btn-home-title" title="Rose Manor: Death of the Gardener">
+      <span class="brand-rose-icon">🥀</span>
+      <div class="brand-title" id="header-title">Rose Manor: Death of the Gardener</div>
+    </div>
+
+    <!-- Right Side: Equally Weighted Sequential Act Navigation -->
+    <nav class="act-top-nav" id="main-tabs" role="tablist">
+      <button class="act-nav-btn active" data-top-stage="act1" id="top-btn-act1">
+        <span>Act 1</span>
+      </button>
+      <button class="act-nav-btn" data-top-stage="act2" id="top-btn-act2" disabled>
+        <span>🔒 Act 2</span>
+      </button>
+      <button class="act-nav-btn" data-top-stage="act4" id="top-btn-act4" disabled>
+        <span>🔒 Act 3</span>
+      </button>
+      <button class="act-nav-btn act-verdict-btn" data-top-stage="verdict" id="top-btn-verdict" disabled>
+        <span>🔒 The Full Story</span>
+      </button>
+    </nav>
+  </header>
+
+  <!-- PAGE 1: CINEMATIC COVER PAGE -->
+  <section id="cover-screen" class="cover-screen">
+    <div class="cover-backdrop">
+      <img
+        src="assets/03_Scenes/S01_Rose_Manor.jpg"
+        alt="Rose Manor in the midnight mountain storm"
+        class="cover-backdrop-img"
+      />
+      <div class="cover-backdrop-vignette"></div>
+    </div>
+
+    <div class="cover-stage">
+      <!-- Top Bar: Music On/Off -->
+      <div class="cover-topbar">
+        <span class="cover-edition-tag">ROSE MANOR · INTERACTIVE MURDER MYSTERY</span>
+        <button class="pill-switch" id="cover-audio-btn">🔇 Music: OFF</button>
+      </div>
+
+      <!-- Hero Title -->
+      <div class="cover-title-block">
+        <h1 class="cover-hero-title">Rose Manor: Death of the Gardener</h1>
+        <p class="cover-hero-sub">Six guests wanted him dead. Six guests struck tonight. Only one succeeded.</p>
+      </div>
+
+      <!-- 1–2 Min Case Overview Video Placeholder -->
+      <div class="cover-video-card">
+        <div class="cover-video-frame" id="cover-video-frame">
+          <img
+            src="assets/03_Scenes/S02_Main_Gate.jpg"
+            alt="Case Overview Video Preview"
+            class="cover-video-poster"
+          />
+          <div class="cover-video-scrim">
+            <button class="video-play-btn" id="btn-play-overview-video" type="button" aria-label="Play Case Overview Video">
+              <span class="video-play-triangle">▶</span>
+            </button>
+            <div class="video-placeholder-title">Watch Case Overview</div>
+            <div class="video-placeholder-meta">1–2 Min Case Briefing · Video Placeholder (Pending Creative Asset)</div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Resume on LEFT, Begin Case Setup on RIGHT -->
+      <div class="cover-actions">
+        <button class="secondary-cta hidden" id="btn-cover-resume">
+          <span id="lbl-cover-resume">Resume Saved Investigation</span>
+        </button>
+        <button class="primary-cta cover-enter-btn" id="btn-goto-setup">
+          <span>Begin Case Setup</span> →
+        </button>
+      </div>
+    </div>
+  </section>
+
+  <!-- PAGE 2: CASE SETUP / LANDING PAGE -->
+  <section id="welcome-screen" class="welcome-screen hidden">
+    <div class="welcome-card">
+      <div class="welcome-hero-frame">
+        <img
+          src="assets/03_Scenes/S01_Rose_Manor.jpg"
+          alt="Rose Manor in the midnight mountain storm"
+          class="welcome-hero-img"
+        />
+        <div class="welcome-hero-overlay">
+          <div class="welcome-top-switches" style="justify-content:space-between">
+            <button class="pill-switch" id="btn-back-to-cover">← Cover &amp; Video</button>
+            <button class="pill-switch" id="welcome-audio-btn">🔇 Music: OFF</button>
+          </div>
+          <div class="welcome-hero-copy">
+            <p class="eyebrow">AN INTERACTIVE GOTHIC ESTATE MURDER MYSTERY · ILLUSTRATED IN OIL</p>
+            <h1 class="hero-title" id="welcome-title">Rose Manor: Death of the Gardener</h1>
+            <p class="hero-pitch" id="welcome-subtitle">
+              Six guests wanted him dead. Six guests struck tonight. Only one succeeded.
+            </p>
+          </div>
+        </div>
+      </div>
+
+      <div class="welcome-body">
+        <!-- Large, Clear, Intuitive Time & Evidence Explanation (US 12-Hour Format) -->
+        <div class="time-brief-callout">
+          <div class="time-brief-clock-row">
+            <span class="time-pill-highlight">🕛 Now: 12:30 AM</span>
+            <span class="time-arrow">⟶</span>
+            <span class="time-pill-highlight">🚓 Police Arrive: 7:30 AM</span>
+            <span class="time-arrow">·</span>
+            <span class="time-pill-highlight" id="brief-max-pill">🔎 Max 14 Evidence Slots</span>
+          </div>
+          <p class="time-brief-lead" id="time-brief-lead">
+            Right now it is <strong>12:30 AM</strong>. You have until <strong>7:30 AM</strong> when County Police arrive, and you must turn in the murderer.
+            Every <strong>30 minutes</strong> you can search <strong>1 piece of evidence</strong>, which means you can gather a maximum of <strong id="brief-slots-inline">14 evidence slots</strong> in those 7 hours.
+          </p>
+        </div>
+
+        <div class="setup-grid">
+          <!-- 1. Clean Evidence Slots Picker (No Parentheses, No Wordy Descriptions) -->
+          <div class="setup-box">
+            <h3>1. Select Evidence Allowance</h3>
+            <div class="choice-cards" id="difficulty-picker-grid"></div>
+          </div>
+
+          <!-- 2. Minimal Screen Picker (Just the Screen, No Descriptions) -->
+          <div class="setup-box">
+            <h3>2. Choose Screen</h3>
+            <div class="choice-cards screen-simple-grid">
+              <button class="choice-card simple-screen-card selected" data-pick-view="laptop" id="pick-view-laptop">
+                <div class="choice-icon">💻</div>
+                <div class="choice-title">Laptop / Desktop</div>
+              </button>
+              <button class="choice-card simple-screen-card" data-pick-view="tv" id="pick-view-tv">
+                <div class="choice-icon">📺</div>
+                <div class="choice-title">TV / Projector</div>
+              </button>
+            </div>
+          </div>
+        </div>
+
+        <!-- Resume on LEFT, Primary Start on RIGHT -->
+        <div class="welcome-actions">
+          <button class="secondary-cta hidden" id="btn-resume-game">
+            <span id="lbl-resume-btn">Resume Saved Investigation</span>
+          </button>
+          <button class="primary-cta" id="btn-start-game">
+            <span>Enter Rose Manor</span> →
+          </button>
+        </div>
+
+        <div class="meta-strip">
+          <span>👥 1–5 Detectives</span>
+          <span>⏱️ 90–120 Minutes</span>
+          <span>🖼️ 140+ Oil Paintings, Atlas Maps &amp; CCTV Clues</span>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- 5-STAGE CINEMATIC PROLOGUE & GUEST UNMASKING -->
+  <section id="prologue-screen" class="prologue-screen hidden">
+    <!-- STAGE 1: ROSE GATE (JUST THE PICTURE + BOTTOM BUTTON) -->
+    <div id="prologue-stage-1" class="prologue-stage-gate">
+      <div class="prologue-topbar">
+        <button class="pill-switch" id="btn-gate-back">← Back to Setup</button>
+        <button class="pill-switch" id="prologue-audio-btn-1">🔇 Music: OFF</button>
+      </div>
+      <div class="gate-pure-frame oil-frame" id="gate-pure-frame">
+        <img
+          id="gate-pure-img"
+          src="assets/03_Scenes/S02_Main_Gate.jpg"
+          alt="The wrought-iron gates of Rose Manor"
+        />
+      </div>
+      <div class="prologue-footer">
+        <button class="primary-cta" id="btn-gate-next" type="button">
+          <span>Open the Invitation</span> →
+        </button>
+      </div>
+    </div>
+
+    <!-- STAGE 2: THE UNSIGNED INVITATION + FULL THORN LETTER IMAGE -->
+    <div id="prologue-stage-2" class="prologue-container prologue-container-wide hidden">
+      <div class="prologue-topbar" style="margin-bottom:22px">
+        <button class="pill-switch" id="btn-letter-back">← Rose Gate</button>
+        <span class="prologue-step-indicator" style="margin-bottom:0">THE INVITATION · ONE WEEK EARLIER</span>
+        <button class="pill-switch" id="prologue-audio-btn-2">🔇 Music: OFF</button>
+      </div>
+
+      <div class="prologue-two-col-card prologue-letter-expanded">
+        <div class="letter-paper letter-paper-expanded" id="prologue-letter-box"></div>
+        <div id="prologue-envelope-box"></div>
+      </div>
+
+      <div class="prologue-footer">
+        <button class="primary-cta" id="btn-letter-next">
+          <span>Enter the Grand Hall (12:30 AM)</span> →
+        </button>
+      </div>
+    </div>
+
+    <!-- STAGE 4: THE GRAND HALL (6 CLOAKED GUESTS + NARRATOR VOICE & CREATIVE NOTE) -->
+    <div id="prologue-stage-4" class="prologue-hall-stage hidden">
+      <div class="prologue-topbar" style="margin-bottom:14px">
+        <button class="pill-switch" id="btn-hall-back">← The Invitation</button>
+        <span class="prologue-step-indicator" style="margin-bottom:0">12:30 AM · THE GRAND HALL</span>
+        <button class="pill-switch" id="prologue-audio-btn-4">🔇 Music: OFF</button>
+      </div>
+
+      <div class="grand-hall-hero-card">
+        <div class="grand-hall-img-wrap">
+          <img
+            id="grand-hall-guests-img"
+            src="assets/07_Story/Opening/N02_Six_Masks.jpg"
+            alt="Six cloaked masked guests standing motionless in the Grand Hall"
+            data-zoom-src="assets/07_Story/Opening/N02_Six_Masks.jpg"
+            data-zoom-cap="12:30 AM · Six motionless guests in identical hooded black cloaks and rose-crested porcelain masks inside the Grand Hall"
+            style="cursor:zoom-in"
+          />
+          <button class="narration-play-pill grand-hall-floating-play" id="btn-toggle-narration" type="button">
+            <span id="narration-play-icon">▶</span>
+            <span id="narration-play-label">Play Narrator Voice</span>
+          </button>
+        </div>
+        <div class="grand-hall-thumbs-bar" id="grand-hall-thumbs-bar"></div>
+        <div class="grand-hall-caption-bar">
+          <div style="flex:1;min-width:250px">
+            <div class="creative-note-pill">🎙️ Creative Production Note: Studio narrator voice recording to be generated by Creative for this Grand Hall script</div>
+            <div class="narration-live-caption" id="narration-live-caption">
+              Click <strong>▶ Play Narrator Voice</strong> to hear the arrival narration (preview voice active until Creative's audio is added), or view the script on the right.
+            </div>
+          </div>
+          <button class="pill-switch" id="btn-toggle-transcript" type="button">📜 View Grand Hall Script</button>
+        </div>
+        <div class="narration-transcript-drawer hidden" id="narration-transcript-drawer"></div>
+      </div>
+
+      <div class="prologue-footer" style="margin-top:22px">
+        <button class="primary-cta" id="btn-hall-next">
+          <span>“Please Take Off Your Masks”</span> →
+        </button>
+      </div>
+    </div>
+
+    <!-- STAGE 5: ONE-BY-ONE GUEST UNMASKING & DOSSIER DISCOVERY -->
+    <div id="prologue-stage-5" class="prologue-unmask-stage hidden">
+      <div class="prologue-topbar" style="margin-bottom:14px">
+        <button class="pill-switch" id="btn-unmask-back">← Grand Hall</button>
+        <span class="prologue-step-indicator" id="unmask-counter-label" style="margin-bottom:0">UNMASKING · 1 OF 8</span>
+        <div style="display:flex;gap:8px;align-items:center">
+          <button class="pill-switch" id="prologue-audio-btn-5">🔇 Music: OFF</button>
+          <button class="pill-switch" id="btn-unmask-skip" type="button" title="Skip character discovery and enter Act 1">Skip →</button>
+        </div>
+      </div>
+
+      <div class="unmask-dots-bar" id="unmask-dots-bar"></div>
+
+      <div class="unmask-showcase-card" id="unmask-showcase-card"></div>
+
+      <div class="unmask-nav-footer">
+        <button class="secondary-cta" id="btn-unmask-prev">← Previous Person</button>
+        <button class="primary-cta" id="btn-unmask-next">Next Person →</button>
+      </div>
+    </div>
+  </section>
+
+  <!-- Main Investigation Shell -->
+  <main id="app-shell" class="app-shell hidden">
+    <!-- Left Dashboard Sidebar -->
+    <aside class="left-rail" id="left-rail">
+      <!-- 1. Mode, Settings Icon & Slots (Topmost) -->
+      <div class="rail-mode-card" id="clock-pill">
+        <div class="rail-mode-head">
+          <div class="rail-mode-title" id="header-mode-label">Standard Mode</div>
+          <button class="mode-settings-icon-btn" id="btn-sync-menu" type="button" title="Settings (Screen, Music, Fullscreen, Sync & Reset)">⚙️</button>
+        </div>
+        <div class="rail-mode-meta">
+          <span class="clock-time" id="clock-time">12:30 AM</span>
+          <span class="dot-sep">·</span>
+          <span class="clock-slots" id="clock-slots">14 slots left</span>
+        </div>
+      </div>
+
+      <!-- 2. Hints Section (Directly Under Mode) -->
+      <div class="rail-section">
+        <button class="rail-nav-btn" id="btn-open-hints">
+          <span>Hint Cards</span>
+          <span class="tab-badge" id="hint-count-pill">0/2</span>
+        </button>
+      </div>
+
+      <!-- 3. Case Reference Tabs (Evidence Collection, Characters, Maps) -->
+      <div class="rail-section">
+        <div class="rail-heading">CASE FILES</div>
+        <div id="rail-reference-nav" class="rail-simple-nav"></div>
+      </div>
+
+      <!-- 4. Progressive Acts & Uncovered Pages -->
+      <div class="rail-section" style="flex:1;overflow-y:auto">
+        <div class="rail-heading">ACTS</div>
+        <div id="rail-act-tree" class="rail-act-tree"></div>
+      </div>
+    </aside>
+
+    <!-- Center Stage -->
+    <section class="center-stage" id="center-stage">
+      <div id="compass-banner" class="compass-banner hidden"></div>
+
+      <div class="tab-panel active" id="panel-act1"></div>
+      <div class="tab-panel" id="panel-manor"></div>
+      <div class="tab-panel" id="panel-timeline"></div>
+      <div class="tab-panel" id="panel-deduction"></div>
+      <div class="tab-panel" id="panel-verdict"></div>
+      <div class="tab-panel" id="panel-collection"></div>
+      <div class="tab-panel" id="panel-characters"></div>
+      <div class="tab-panel" id="panel-maps"></div>
+    </section>
+  </main>
+
+  <!-- Spotlight Modal (Card Reader, Room Inspector, Confrontation Dialog & Settings) -->
+  <div id="modal-backdrop" class="modal-backdrop hidden" role="dialog" aria-modal="true">
+    <div class="modal-card" id="modal-card">
+      <div class="modal-header">
+        <div class="modal-title-wrap">
+          <span class="modal-kicker" id="modal-kicker">EVIDENCE FILE</span>
+          <h2 class="modal-title" id="modal-title">Card Title</h2>
+        </div>
+        <div class="modal-header-actions">
+          <button class="icon-close" id="btn-modal-close" title="Close (Esc)">✕</button>
+        </div>
+      </div>
+      <div class="modal-body" id="modal-body"></div>
+      <div class="modal-footer" id="modal-footer"></div>
+    </div>
+  </div>
+
+  <!-- Full-Resolution Oil Painting Lightbox (With Optional Gallery Prev/Next) -->
+  <div id="art-lightbox" class="art-lightbox hidden" role="dialog" aria-modal="true">
+    <div class="art-lightbox-inner">
+      <button class="icon-close art-lightbox-close" id="btn-close-lightbox" title="Close Painting (Esc)">✕</button>
+      <div class="art-lightbox-frame">
+        <img id="art-lightbox-img" src="" alt="" />
+      </div>
+      <div class="art-lightbox-caption" id="art-lightbox-caption"></div>
+      <div class="art-lightbox-nav hidden" id="art-lightbox-nav">
+        <button class="secondary-cta" id="btn-lightbox-prev" type="button" style="padding:8px 18px;font-size:0.88rem">← Previous</button>
+        <span id="art-lightbox-counter" style="font-family:var(--font-mono);font-size:0.8rem;color:var(--gold-soft)">1 / 6</span>
+        <button class="primary-cta" id="btn-lightbox-next" type="button" style="padding:8px 18px;font-size:0.88rem">Next →</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Toast Notification Banner -->
+  <div id="toast-container" class="toast-container"></div>
+
+  <script src="data.js"></script>
+  <script src="audio.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>
