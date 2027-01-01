@@ -916,6 +916,7 @@
     renderCollectionPanel();
     renderCharactersPanel();
     renderMapsPanel();
+    renderStageActionDock();
 
     document.querySelectorAll(".tab-panel").forEach((panel) => {
       panel.classList.toggle("active", panel.id === `panel-${state.activePanel}`);
@@ -1139,6 +1140,122 @@
     el.classList.add("hidden");
   }
 
+  // ================= STICKY BOTTOM ACTION DOCK =================
+  function renderStageActionDock() {
+    const dock = document.getElementById("stage-action-dock");
+    if (!dock) return;
+
+    const panel = state.activePanel || "act1";
+
+    if (panel === "act1") {
+      const step = Math.max(0, Math.min(6, state.act1Step || 0));
+      if (step === 0) {
+        dock.classList.remove("hidden");
+        dock.innerHTML = `
+          <div class="stage-dock-left">
+            <span class="stage-dock-meta">ACT 1 · ENTERING THE MANOR</span>
+          </div>
+          <div class="stage-dock-right">
+            <button class="primary-cta" data-act1-goto="1" type="button">
+              <span>Begin Initial Site Inspection</span> →
+            </button>
+          </div>
+        `;
+        return;
+      }
+
+      if (step >= 1 && step <= 5) {
+        const prevLabel = step === 1 ? "Act 1 Intro" : cleanPublicTitle(DATA.publicCards[step - 2].title);
+        const nextLabel =
+          step < 5 ? cleanPublicTitle(DATA.publicCards[step].title) : "Initial Testimonies";
+        dock.classList.remove("hidden");
+        dock.innerHTML = `
+          <div class="stage-dock-left">
+            <button class="secondary-cta" data-act1-goto="${step - 1}" type="button">
+              ← ${escapeHtml(prevLabel)}
+            </button>
+          </div>
+          <div class="stage-dock-right">
+            <span class="stage-dock-meta">Step ${step} of 6</span>
+            <button class="primary-cta" data-act1-goto="${step + 1}" type="button">
+              ${escapeHtml(nextLabel)} →
+            </button>
+          </div>
+        `;
+        return;
+      }
+
+      // Step 6: Initial Testimonies
+      dock.classList.remove("hidden");
+      dock.innerHTML = `
+        <div class="stage-dock-left">
+          <button class="secondary-cta" data-act1-goto="5" type="button">
+            ← ${escapeHtml(cleanPublicTitle(DATA.publicCards[4].title))}
+          </button>
+        </div>
+        <div class="stage-dock-right">
+          <span class="stage-dock-meta">Step 6 of 6</span>
+          <button class="primary-cta" id="btn-complete-act1" type="button">
+            ${state.act1Completed ? "Go to Act 2 →" : "Complete Act 1 & Begin Act 2 →"}
+          </button>
+        </div>
+      `;
+      return;
+    }
+
+    if (panel === "manor") {
+      if ((state.act2Step || 0) === 0) {
+        dock.classList.remove("hidden");
+        dock.innerHTML = `
+          <div class="stage-dock-left">
+            <span class="stage-dock-meta">ACT 2 · ${state.maxSlots} EVIDENCE SLOTS</span>
+          </div>
+          <div class="stage-dock-right">
+            <button class="primary-cta" data-act2-goto="1" type="button">
+              <span>Begin Manor Search</span> →
+            </button>
+          </div>
+        `;
+        return;
+      }
+
+      const locked = isInvestigationClosed();
+      const remaining = Math.max(0, state.maxSlots - state.slotsUsed);
+      dock.classList.remove("hidden");
+      dock.innerHTML = `
+        <div class="stage-dock-left">
+          <span class="stage-dock-meta">
+            ${locked ? "Evidence Slots Locked" : `${remaining} Slot${remaining === 1 ? "" : "s"} Left`}
+          </span>
+        </div>
+        <div class="stage-dock-right">
+          <button class="primary-cta" id="btn-complete-act2" type="button">
+            ${state.act2Completed ? "Proceed to Act 3 →" : "Complete Act 2 & Unlock Act 3 →"}
+          </button>
+        </div>
+      `;
+      return;
+    }
+
+    if (panel === "deduction" && (state.act4Step || 0) === 0 && !state.indictmentSubmitted) {
+      dock.classList.remove("hidden");
+      dock.innerHTML = `
+        <div class="stage-dock-left">
+          <span class="stage-dock-meta">ACT 3 · 4 QUESTIONS · 13 PTS MAX</span>
+        </div>
+        <div class="stage-dock-right">
+          <button class="primary-cta" data-act4-goto="1" type="button">
+            <span>Open Verdict Letter</span> →
+          </button>
+        </div>
+      `;
+      return;
+    }
+
+    dock.classList.add("hidden");
+    dock.innerHTML = "";
+  }
+
   // ================= ACT 1: INTRO & SEQUENTIAL SCROLL-DOWN INITIAL FINDINGS =================
   function renderAct1Panel() {
     const container = document.getElementById("panel-act1");
@@ -1146,16 +1263,13 @@
 
     const step = Math.max(0, Math.min(6, state.act1Step || 0));
 
-    // Step 0: Act 1 Intro Page (CTA at top so no scrolling needed)
+    // Step 0: Act 1 Intro Page (CTA pinned in bottom action dock)
     if (step === 0) {
       container.innerHTML = `
         <div class="act1-intro-stage act-intro-compact">
           <div class="act1-intro-kicker">ACT 1</div>
           <div class="act-intro-header-row">
             <h2 class="act1-intro-title">Entering the Manor</h2>
-            <button class="primary-cta fixed-nav-btn" data-act1-goto="1" type="button">
-              <span>Begin Initial Site Inspection</span> →
-            </button>
           </div>
           <p class="act1-intro-lead">
             The masks have been lowered in the Grand Hall, and the collapsed mountain road blocks county police until 7:30 AM.
@@ -1290,17 +1404,9 @@
       container.innerHTML = `
         <div class="act1-finding-page" style="max-width:1280px">
           <div class="fixed-stage-header">
-            <div class="section-kicker">INITIAL SITE INSPECTION</div>
+            <div class="section-kicker">INITIAL SITE INSPECTION · STEP ${step} OF 6</div>
             <div class="stage-title-row">
               <h2 class="act1-finding-title">${escapeHtml(cleanTitle)}</h2>
-              <div class="fixed-stage-nav">
-                <button class="secondary-cta fixed-nav-btn" data-act1-goto="${step - 1}" type="button">
-                  ← ${escapeHtml(prevLabel)}
-                </button>
-                <button class="primary-cta fixed-nav-btn" data-act1-goto="${step + 1}" type="button">
-                  ${escapeHtml(nextLabel)} →
-                </button>
-              </div>
             </div>
             <div class="fixed-scroll-controls">
               <button class="ctrl-btn" type="button" data-hscroll-target="act1-finding-horiz-track" data-hscroll-dir="-1">← Scroll Left</button>
@@ -1349,14 +1455,6 @@
           <div class="section-kicker">INITIAL SITE INSPECTION · OPENING STATEMENTS</div>
           <div class="stage-title-row">
             <h2 class="act1-finding-title">12:30 AM Initial Testimonies</h2>
-            <div class="fixed-stage-nav">
-              <button class="secondary-cta fixed-nav-btn" data-act1-goto="5" type="button">
-                ← ${escapeHtml(cleanPublicTitle(DATA.publicCards[4].title))}
-              </button>
-              <button class="primary-cta fixed-nav-btn" id="btn-complete-act1" type="button">
-                ${state.act1Completed ? "Go to Act 2 →" : "Complete Act 1 & Begin Act 2 →"}
-              </button>
-            </div>
           </div>
           <div class="fixed-scroll-controls">
             <button class="ctrl-btn" type="button" data-hscroll-target="testimonies-horiz-track" data-hscroll-dir="-1">← Scroll Left</button>
@@ -1709,16 +1807,13 @@
     const container = document.getElementById("panel-manor");
     if (!container) return;
 
-    // Act 2 Step 0: Dedicated Act 2 Intro Page (CTA at top so no scrolling needed)
+    // Act 2 Step 0: Dedicated Act 2 Intro Page (CTA pinned in bottom action dock)
     if ((state.act2Step || 0) === 0) {
       container.innerHTML = `
         <div class="act1-intro-stage act-intro-compact">
           <div class="act1-intro-kicker">ACT 2</div>
           <div class="act-intro-header-row">
             <h2 class="act1-intro-title">Search Manor Grounds</h2>
-            <button class="primary-cta fixed-nav-btn" data-act2-goto="1" type="button">
-              <span>Begin Manor Search</span> →
-            </button>
           </div>
           <p class="act1-intro-lead">
             Each uncovered evidence fills up 1 evidence slot and is stored in your Evidence Collection. You have <strong>${state.maxSlots} slots</strong>.
@@ -1830,14 +1925,6 @@
         <div class="section-kicker">ACT 2 · MANOR INVESTIGATION</div>
         <div class="stage-title-row">
           <h2 class="section-title">Search Manor Grounds</h2>
-          <div class="fixed-stage-nav">
-            <span style="font-size:0.86rem;color:var(--gold-soft);font-family:var(--font-mono)">
-              ${locked ? "Evidence Slots Locked" : `${remaining} Slot${remaining === 1 ? "" : "s"} Left`}
-            </span>
-            <button class="primary-cta fixed-nav-btn" id="btn-complete-act2">
-              ${state.act2Completed ? "Proceed to Act 3 →" : "Complete Act 2 & Unlock Act 3 →"}
-            </button>
-          </div>
         </div>
         <div class="fixed-scroll-controls">
           <button class="ctrl-btn" type="button" data-hscroll-target="manor-blocks-track" data-hscroll-dir="-1">← Scroll Left</button>
@@ -1982,16 +2069,13 @@
     const container = document.getElementById("panel-deduction");
     if (!container) return;
 
-    // Step 0: Dedicated Final Verdict Intro Page (CTA at top so no scrolling needed)
+    // Step 0: Dedicated Final Verdict Intro Page (CTA pinned in bottom action dock)
     if ((state.act4Step || 0) === 0 && !state.indictmentSubmitted) {
       container.innerHTML = `
         <div class="act1-intro-stage act-intro-compact">
           <div class="act1-intro-kicker">ACT 3</div>
           <div class="act-intro-header-row">
             <h2 class="act1-intro-title">Final Verdict</h2>
-            <button class="primary-cta fixed-nav-btn" data-act4-goto="1" type="button">
-              <span>Open Verdict Letter</span> →
-            </button>
           </div>
           <p class="act1-intro-subtitle">Alright Detective, Ready to Turn In Your Killer?</p>
           <p class="act1-intro-lead">

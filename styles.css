@@ -44,7 +44,7 @@ body[data-view="tv"] {
 
 html,
 body {
-  height: 100%;
+  min-height: 100%;
   background:
     radial-gradient(circle at 18% 0%, rgba(168, 95, 32, 0.14) 0%, transparent 45%),
     radial-gradient(circle at 82% 8%, rgba(145, 24, 38, 0.14) 0%, transparent 48%),
@@ -54,6 +54,7 @@ body {
   font-size: var(--base-size);
   line-height: 1.62;
   overflow-x: hidden;
+  overflow-x: clip;
 }
 
 #rain-canvas {
@@ -2210,7 +2211,10 @@ body[data-view="tv"] .app-shell.with-compare {
 
 /* ================= CENTER STAGE & PANELS ================= */
 .center-stage {
-  padding: 22px 26px 48px;
+  display: flex;
+  flex-direction: column;
+  min-height: calc(100vh - 64px);
+  padding: 22px 26px 0;
   max-width: 1440px;
   width: 100%;
   margin: 0 auto;
@@ -2218,11 +2222,81 @@ body[data-view="tv"] .app-shell.with-compare {
 
 .tab-panel {
   display: none;
+  flex: 1 0 auto;
+  padding-bottom: 28px;
   animation: fadeIn 0.22s ease;
 }
 
 .tab-panel.active {
   display: block;
+}
+
+/* ================= STICKY BOTTOM ACTION DOCK ================= */
+.stage-action-dock {
+  position: sticky;
+  bottom: 0;
+  z-index: 35;
+  margin: auto -26px 0;
+  padding: 13px 26px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  flex-wrap: wrap;
+  background: linear-gradient(180deg, rgba(18, 12, 8, 0.94), rgba(11, 7, 5, 0.98));
+  backdrop-filter: blur(14px);
+  border-top: 1px solid rgba(207, 161, 86, 0.42);
+  box-shadow: 0 -10px 30px rgba(0, 0, 0, 0.65);
+}
+
+.stage-dock-left,
+.stage-dock-right {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.stage-dock-meta {
+  font-family: var(--font-mono);
+  font-size: 0.82rem;
+  color: var(--gold-soft);
+  letter-spacing: 0.04em;
+  white-space: nowrap;
+}
+
+.stage-action-dock .primary-cta {
+  padding: 11px 24px;
+  font-size: 0.98rem;
+  white-space: nowrap;
+}
+
+.stage-action-dock .secondary-cta {
+  padding: 10px 20px;
+  font-size: 0.92rem;
+  white-space: nowrap;
+}
+
+body[data-view="tv"] .stage-action-dock {
+  padding: 16px 30px;
+}
+
+body[data-view="tv"] .stage-action-dock .primary-cta {
+  padding: 13px 28px;
+  font-size: 1.06rem;
+}
+
+@media (max-width: 780px) {
+  .stage-action-dock {
+    padding: 12px 16px;
+    margin-left: -16px;
+    margin-right: -16px;
+  }
+  .stage-dock-left,
+  .stage-dock-right {
+    width: 100%;
+    justify-content: space-between;
+  }
 }
 
 @keyframes fadeIn {
@@ -4695,13 +4769,13 @@ body[data-view="tv"] .modal-card {
 
 .act-intro-compact .act1-intro-art {
   width: 100%;
-  max-height: 54vh;
+  max-height: 46vh;
 }
 
 .act-intro-compact .act1-intro-art img {
   width: 100%;
   height: 100%;
-  max-height: 54vh;
+  max-height: 46vh;
   object-fit: cover;
 }
 
