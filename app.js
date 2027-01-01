@@ -32,6 +32,8 @@
       revealedMasks: [],
       completedDossiers: [],
       expandedCharBios: [],
+      activeTestimonyCharId: null,
+      heardTestimonies: [],
       collapsedActs: [],
       view, // 'laptop' | 'tv'
       difficulty: diff.id,
@@ -1360,12 +1362,12 @@
           horizCards.push(`
             <div class="finding-horiz-card">
               <div class="finding-horiz-body finding-horiz-text-card">
-                <h3 style="font-family:var(--font-serif);color:var(--gold-soft);font-size:1.08rem;margin-bottom:6px">Greenhouse Entrance Log (CAM-05)</h3>
-                <table class="evidence-table" style="font-size:0.9rem;margin:0">
+                <h3 style="font-family:var(--font-serif);color:var(--gold-soft);font-size:1.18rem;margin-bottom:8px">Greenhouse Entrance Log (CAM-05)</h3>
+                <table class="evidence-table" style="margin:0">
                   <thead><tr>${headers}</tr></thead>
                   <tbody>${rows}</tbody>
                 </table>
-                ${img.inlineNote ? `<div class="finding-inline-note" style="margin-top:10px">${escapeHtml(img.inlineNote)}</div>` : ""}
+                ${img.inlineNote ? `<div class="finding-inline-note" style="margin-top:12px;font-size:0.98rem">${escapeHtml(img.inlineNote)}</div>` : ""}
               </div>
             </div>
           `);
@@ -1389,10 +1391,10 @@
           .map((r) => `<tr><td>${escapeHtml(r.time)}</td><td>${escapeHtml(r.text)}</td></tr>`)
           .join("");
         horizCards.push(`
-          <div class="finding-horiz-card" style="flex:0 0 min(560px, 88vw)">
+          <div class="finding-horiz-card" style="flex:0 0 min(640px, 90vw)">
             <div class="finding-horiz-body finding-horiz-text-card">
-              <h3 style="font-family:var(--font-serif);color:var(--gold-soft);font-size:1.08rem;margin-bottom:6px">Evening Schedule</h3>
-              <table class="evidence-table" style="font-size:0.9rem;margin:0">
+              <h3 style="font-family:var(--font-serif);color:var(--gold-soft);font-size:1.18rem;margin-bottom:8px">Evening Schedule</h3>
+              <table class="evidence-table" style="margin:0">
                 <thead><tr>${headers}</tr></thead>
                 <tbody>${rows}</tbody>
               </table>
@@ -1422,29 +1424,45 @@
       return;
     }
 
-    // Step 6: Initial Testimonies (Horizontal Left-Right Scroll · 3+ Cards Visible at Once)
+    // Step 6: Initial Testimonies (Click-to-Reveal, One Testimony Open at a Time)
+    if (!Array.isArray(state.heardTestimonies)) state.heardTestimonies = [];
+    const activeTestId = state.activeTestimonyCharId || null;
+
     const testimoniesHtml = getUnmaskSequence()
       .map((ch) => {
         const roseColor = ch.color === "#8c96a6" ? "#e2e8f0" : ch.color;
-        return `<div class="horiz-card-item" style="border-top: 3px solid ${ch.color}">
-          <div class="char-face-header">
+        const isOpen = activeTestId === ch.id;
+        const isHeard = state.heardTestimonies.includes(ch.id);
+
+        return `<div class="horiz-card-item ${isOpen ? "testimony-open" : ""}" style="border-top: 3px solid ${ch.color}">
+          <div class="char-face-header" style="cursor:pointer" data-toggle-testimony="${escapeHtml(ch.id)}">
             <img src="${escapeHtml(ch.portrait)}" alt="${escapeHtml(ch.name)}" loading="lazy" />
             <div class="suspect-portrait-gradient">
               <div class="suspect-codename" style="color:#fffaf0">${escapeHtml(ch.name)}</div>
-              <div style="font-size:0.76rem;font-weight:800;letter-spacing:0.14em;color:${roseColor};text-transform:uppercase">${escapeHtml(ch.codename)}</div>
-              <div class="suspect-meta" style="margin-top:2px">${escapeHtml(ch.meta)}</div>
+              <div style="font-size:0.84rem;font-weight:800;letter-spacing:0.14em;color:${roseColor};text-transform:uppercase">${escapeHtml(ch.codename)}</div>
+              <div class="suspect-meta" style="margin-top:3px;font-size:0.86rem">${escapeHtml(ch.meta)}</div>
             </div>
           </div>
-          <div style="padding:14px 16px;flex:1">
-            ${
-              ch.testimony
-                ? `<div class="testimony-quote" style="font-size:0.95rem;line-height:1.62">
-                    <div style="font-family:var(--font-sans);font-size:0.72rem;color:var(--gold-bright);margin-bottom:4px;font-weight:700">12:30 AM Opening Statement:</div>
-                    <div>${escapeHtml(ch.testimony)}</div>
-                  </div>`
-                : `<div style="font-size:0.9rem;color:var(--gold-soft);font-style:italic">${escapeHtml(ch.otherRelations || "")}</div>`
-            }
-          </div>
+
+          <button class="testimony-reveal-btn ${isOpen ? "active" : ""}" type="button" data-toggle-testimony="${escapeHtml(ch.id)}">
+            <span>${isOpen ? "Hide Statement ▴" : ch.testimony ? "🎙️ Reveal Statement ▾" : "📄 View Victim Note ▾"}</span>
+            ${isHeard && !isOpen ? `<span class="testimony-heard-pill">✓ Heard</span>` : ""}
+          </button>
+
+          ${
+            isOpen
+              ? `<div style="padding:16px 18px;flex:1">
+                  ${
+                    ch.testimony
+                      ? `<div class="testimony-quote" style="font-size:1.04rem;line-height:1.66">
+                          <div style="font-family:var(--font-sans);font-size:0.82rem;color:var(--gold-bright);margin-bottom:6px;font-weight:700">12:30 AM Opening Statement:</div>
+                          <div>${escapeHtml(ch.testimony)}</div>
+                        </div>`
+                      : `<div style="font-size:1rem;color:var(--gold-soft);font-style:italic;line-height:1.6">${escapeHtml(ch.otherRelations || "")}</div>`
+                  }
+                </div>`
+              : ""
+          }
         </div>`;
       })
       .join("");
@@ -1459,6 +1477,7 @@
           <div class="fixed-scroll-controls">
             <button class="ctrl-btn" type="button" data-hscroll-target="testimonies-horiz-track" data-hscroll-dir="-1">← Scroll Left</button>
             <button class="ctrl-btn" type="button" data-hscroll-target="testimonies-horiz-track" data-hscroll-dir="1">Scroll Right →</button>
+            <span class="act2-single-line-desc">Click any character to reveal their statement — one testimony opens at a time.</span>
           </div>
         </div>
 
@@ -2954,6 +2973,28 @@
         if (track && typeof track.scrollBy === "function") {
           track.scrollBy({ left: dir * 340, behavior: "smooth" });
         }
+        return;
+      }
+
+      const toggleTestimonyEl = e.target.closest("[data-toggle-testimony]");
+      if (toggleTestimonyEl) {
+        const cid = toggleTestimonyEl.dataset.toggleTestimony;
+        const track = document.getElementById("testimonies-horiz-track");
+        const prevLeft = track ? track.scrollLeft : 0;
+        if (!Array.isArray(state.heardTestimonies)) state.heardTestimonies = [];
+        if (state.activeTestimonyCharId === cid) {
+          state.activeTestimonyCharId = null;
+        } else {
+          state.activeTestimonyCharId = cid;
+          if (!state.heardTestimonies.includes(cid)) {
+            state.heardTestimonies.push(cid);
+          }
+          window.RoseAudio.playClueUnlock();
+        }
+        saveState(true);
+        renderAct1Panel();
+        const newTrack = document.getElementById("testimonies-horiz-track");
+        if (newTrack && prevLeft > 0) newTrack.scrollLeft = prevLeft;
         return;
       }
 
