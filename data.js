@@ -97,12 +97,6 @@ window.ROSE_MANOR_DATA = {
         label: "☔ Martha Hayes at the Doors",
         src: "assets/07_Story/Opening/N01_Arrival.jpg",
         caption: "12:30 AM · Housekeeper Martha Hayes beneath a black umbrella at the front doors, clutching the brass master key"
-      },
-      {
-        id: "wide_hall",
-        label: "🕯️ Grand Hall Chandelier View",
-        src: "assets/03_Scenes/S17_Grand_Hall_Six_Guests.jpg",
-        caption: "Wide view of the candlelit Grand Hall as the six masked guests await your arrival"
       }
     ],
     envelopeRelic: {
