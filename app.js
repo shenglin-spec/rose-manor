@@ -1,115 +1,48 @@
-// Rose Manor: Death of the Gardener: English Illustrated 4-Act Investigation Engine
+// Rose Manor: Death of the Gardener — 4-Stage Party Deduction Engine
 (function () {
   const DATA = window.ROSE_MANOR_DATA;
-  const STORAGE_KEY = "rose_manor_english_v6";
-  const MAX_HINTS = 2;
+  const STORAGE_KEY = "rose_manor_party_v2";
+  const SUSPECT_IDS = ["red", "white", "black", "yellow", "blue", "pink"];
+  const IRONCLAD_IDS = DATA.cards.filter((c) => c.ironclad).map((c) => c.id);
 
-  function getDifficulty(diffId) {
-    return DATA.difficulties.find((d) => d.id === diffId) || DATA.difficulties[0];
-  }
+  const CARD_BY_ID = {};
+  DATA.cards.forEach((c) => (CARD_BY_ID[c.id] = c));
+  const CHAR_BY_ID = {};
+  DATA.characters.forEach((c) => (CHAR_BY_ID[c.id] = c));
 
-  function cleanPublicTitle(rawTitle) {
-    return String(rawTitle || "").replace(/^P\d\s*·\s*/, "").trim();
-  }
-
-  function scrollToTopInstant() {
-    window.scrollTo(0, 0);
-    if (document.documentElement) document.documentElement.scrollTop = 0;
-    if (document.body) document.body.scrollTop = 0;
-    const cs = document.getElementById("center-stage");
-    if (cs) cs.scrollTop = 0;
-  }
-
-  function createDefaultState(diffId = "standard", view = "laptop") {
-    const diff = getDifficulty(diffId);
+  function createDefaultState(view = "laptop") {
     return {
-      onCover: true,
-      started: false,
-      inPrologue: false,
-      prologueStage: 1, // 1: Gate | 2: Invitation | 4: Grand Hall | 5: Unmasking
-      hallSceneId: "six_masks",
-      unmaskIndex: 0,
-      revealedMasks: [],
-      completedDossiers: [],
-      expandedCharBios: [],
-      activeTestimonyCharId: null,
-      heardTestimonies: [],
-      collapsedActs: [],
-      view, // 'laptop' | 'tv'
-      difficulty: diff.id,
-      activePanel: "act1", // 'act1' | 'manor' | 'timeline' | 'deduction' | 'verdict' | 'collection' | 'characters' | 'maps'
-      act1Step: 0, // 0: Act 1 Intro | 1..5: Findings 1..5 | 6: Initial Testimonies
-      act1MaxStep: 0,
-      act1Completed: false,
-      act2Step: 0, // 0: Act 2 Intro | 1: Search Manor & Digital Archives
-      act2MaxStep: 0,
-      act2Completed: false,
-      act3Completed: false,
-      act4Step: 0, // 0: Final Verdict Intro | 1: Questions
-      verdictQuestionIdx: 0, // 0..4 for the 5 handwritten verdict questions
-      slotsUsed: 0,
-      maxSlots: diff.slots,
-      deductionLocked: false,
-      readCards: [],
-      readTestimonies: false,
-      unlockedCards: ["P1", "P2", "P3", "P4", "P5"],
-      slotHistory: [],
-      unlockedHints: [],
-      scratchpad: {
-        red: { num: "", note: "" },
-        white: { num: "", note: "" },
-        black: { num: "", note: "" },
-        yellow: { num: "", note: "" },
-        pink: { num: "", note: "" },
-        blue: { num: "", note: "" }
-      },
-      pinnedCards: [],
-      teamNotes: [],
-      indictment: {
-        q1_killers: [],
-        q1_accomplice: "",
-        q2_mask: "",
-        q3: "",
-        q6: ""
-      },
-      indictmentSubmitted: false,
-      moralChoice: null,
+      screen: "home", // 'home' | 'rules' | 'game'
+      activeTab: "public", // 'public' | 'investigate' | 'flipped' | 'accusation'
+      publicSubTab: "letter", // 'letter' | 'envelopes' | 'case' | 'cctv' | 'maps' | 'schedule' | 'characters'
+      stage: 0, // 0 = opening public review before Stage 1; 1..4 = investigation stages; 5 = accusation unlocked
+      pointsLeft: 0,
+      flippedIds: [],
+      openedEnvelopes: [],
+      compareIds: [], // up to 2 items: 'card:<id>' or 'char:<id>'
+      view,
+      // Accusation flow
+      accPhase: "speech", // 'speech' | 'vote' | 'quiz' | 'ending' | 'truth' | 'envelope_choice' | 'review'
+      votes: { red: 0, white: 0, black: 0, yellow: 0, blue: 0, pink: 0 },
+      accusedId: null,
+      quizIndex: 0,
+      quizAnswers: [], // array of selected option indices
+      endingId: null,
+      envelopeChoiceId: null,
       updatedAt: Date.now()
     };
   }
 
   let state = createDefaultState();
-  let currentModalCardId = null;
-  let lightboxGallery = { items: null, index: 0 };
-  let unmaskTimerId = null;
-  let liveSync = { available: false, roomCode: null, timer: null, pushing: false };
+  let speechTimerInterval = null;
+  let speechSeconds = 60;
+  let countdownInterval = null;
 
-  function clearUnmaskTimers() {
-    if (unmaskTimerId) {
-      clearInterval(unmaskTimerId);
-      unmaskTimerId = null;
-    }
-  }
-
-  // Build lookup dictionary of all cards by ID
-  const CARD_MAP = {};
-  DATA.publicCards.forEach((c) => (CARD_MAP[c.id] = { ...c, category: "public" }));
-  DATA.locations.forEach((loc) => {
-    CARD_MAP[loc.cards.A.id] = { ...loc.cards.A, category: "location", locId: loc.id, slot: "A" };
-    CARD_MAP[loc.cards.B.id] = { ...loc.cards.B, category: "location", locId: loc.id, slot: "B" };
-  });
-  DATA.archives.forEach((a) => (CARD_MAP[a.id] = { ...a, category: "archive" }));
-  DATA.confrontations.forEach((c) => (CARD_MAP[c.id] = { ...c, category: "confrontation" }));
-
-  // ================= PERSISTENCE & OPTIONAL LAN SYNC =================
-  function saveState(skipPush = false) {
+  function saveState() {
     state.updatedAt = Date.now();
     try {
       localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
     } catch (_) {}
-    if (!skipPush && liveSync.roomCode && liveSync.available) {
-      pushRoomState();
-    }
   }
 
   function loadSavedState() {
@@ -117,3439 +50,2016 @@
       const raw = localStorage.getItem(STORAGE_KEY);
       if (!raw) return null;
       const parsed = JSON.parse(raw);
-      if (parsed && Array.isArray(parsed.unlockedCards)) {
-        const base = createDefaultState(parsed.difficulty || "standard", parsed.view || "laptop");
-        const merged = {
-          ...base,
-          ...parsed,
-          indictment: {
-            ...base.indictment,
-            ...(parsed.indictment || {}),
-            q1_killers: Array.isArray(parsed.indictment && parsed.indictment.q1_killers)
-              ? parsed.indictment.q1_killers
-              : []
-          }
-        };
-        if (!Array.isArray(merged.slotHistory) || merged.slotHistory.length === 0) {
-          const nonPublic = merged.unlockedCards.filter((id) => {
-            const c = CARD_MAP[id];
-            return c && (c.category === "location" || c.category === "archive");
-          });
-          merged.slotHistory = nonPublic.map((cid, idx) => ({
-            type: "card",
-            cardId: cid,
-            clock: formatClock(idx + 1)
-          }));
-        }
-        if (merged.indictmentSubmitted) {
-          merged.act1Completed = true;
-          merged.act2Completed = true;
-          merged.act3Completed = true;
-        }
-        return merged;
+      if (parsed && Array.isArray(parsed.flippedIds)) {
+        return { ...createDefaultState(parsed.view || "laptop"), ...parsed };
       }
     } catch (_) {}
     return null;
   }
 
-  async function checkLiveServer() {
-    if (window.location.protocol === "file:" || window.location.hostname.endsWith("github.io")) return;
-    try {
-      const res = await fetch("/api/ping", { cache: "no-store" });
-      if (res.ok) liveSync.available = true;
-    } catch (_) {
-      liveSync.available = false;
-    }
-  }
-
-  async function pushRoomState() {
-    if (!liveSync.available || !liveSync.roomCode || liveSync.pushing) return;
-    liveSync.pushing = true;
-    try {
-      await fetch(`/api/room/${encodeURIComponent(liveSync.roomCode)}`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          shared: {
-            difficulty: state.difficulty,
-            act1Step: state.act1Step,
-            act1MaxStep: state.act1MaxStep,
-            act1Completed: state.act1Completed,
-            act2Step: state.act2Step,
-            act2MaxStep: state.act2MaxStep,
-            act2Completed: state.act2Completed,
-            act3Completed: state.act3Completed,
-            slotsUsed: state.slotsUsed,
-            maxSlots: state.maxSlots,
-            deductionLocked: state.deductionLocked,
-            readCards: state.readCards,
-            readTestimonies: state.readTestimonies,
-            unlockedCards: state.unlockedCards,
-            slotHistory: state.slotHistory,
-            unlockedHints: state.unlockedHints,
-            scratchpad: state.scratchpad,
-            teamNotes: state.teamNotes,
-            indictment: state.indictment,
-            indictmentSubmitted: state.indictmentSubmitted,
-            moralChoice: state.moralChoice,
-            updatedAt: state.updatedAt
-          }
-        })
-      });
-    } catch (_) {}
-    liveSync.pushing = false;
-  }
-
-  async function pollRoomState() {
-    if (!liveSync.available || !liveSync.roomCode || liveSync.pushing) return;
-    try {
-      const res = await fetch(`/api/room/${encodeURIComponent(liveSync.roomCode)}`, { cache: "no-store" });
-      if (!res.ok) return;
-      const payload = await res.json();
-      if (payload && payload.shared && payload.shared.updatedAt > state.updatedAt) {
-        Object.assign(state, payload.shared);
-        saveState(true);
-        renderAll();
-      }
-    } catch (_) {}
-  }
-
-  function joinLiveRoom(code) {
-    const clean = (code || "").trim().toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, 8);
-    if (!clean) return;
-    liveSync.roomCode = clean;
-    if (liveSync.timer) clearInterval(liveSync.timer);
-    pushRoomState();
-    liveSync.timer = setInterval(pollRoomState, 1600);
-    showToast(`Connected to Live Team Room: ${clean} (Teammates on this server can join with code ${clean}!)`);
-  }
-
-  // ================= HELPERS & ACT STATE =================
-  function escapeHtml(str) {
-    return String(str ?? "")
+  function esc(str) {
+    return String(str || "")
       .replace(/&/g, "&amp;")
       .replace(/</g, "&lt;")
       .replace(/>/g, "&gt;")
       .replace(/"/g, "&quot;");
   }
 
-  function formatClock(slots) {
-    const totalMinutes = 30 + slots * 30;
-    const hrs24 = Math.floor(totalMinutes / 60) % 24;
-    const mins = totalMinutes % 60;
-    const ampm = hrs24 < 12 ? "AM" : "PM";
-    const hrs12 = hrs24 === 0 ? 12 : hrs24 > 12 ? hrs24 - 12 : hrs24;
-    return `${hrs12}:${String(mins).padStart(2, "0")} ${ampm}`;
-  }
-
-  function getEndClock() {
-    return formatClock(state.maxSlots);
-  }
-
-  function isInvestigationClosed() {
-    return state.deductionLocked || state.act2Completed || state.slotsUsed >= state.maxSlots || state.indictmentSubmitted;
-  }
-
-  function setAct1Step(step) {
-    const clamped = Math.max(0, Math.min(6, step));
-    state.act1Step = clamped;
-    state.act1MaxStep = Math.max(state.act1MaxStep || 0, clamped);
-    if (clamped >= 1 && clamped <= 5) {
-      const pubCard = DATA.publicCards[clamped - 1];
-      if (pubCard && !state.readCards.includes(pubCard.id)) {
-        state.readCards.push(pubCard.id);
-      }
-    }
-    if (clamped === 6) {
-      state.readTestimonies = true;
-    }
-  }
-
-  function setAct2Step(step) {
-    const clamped = Math.max(0, Math.min(1, step));
-    state.act2Step = clamped;
-    state.act2MaxStep = Math.max(state.act2MaxStep || 0, clamped);
-  }
-
-  function getActiveTopStage() {
-    const p = state.activePanel || "act1";
-    if (p === "act1") return "act1";
-    if (p === "manor") return "act2";
-    if (p === "deduction") return "act4";
-    if (p === "verdict") return "verdict";
-    return null;
-  }
-
-  function navigateToTopStage(stage) {
-    if (stage === "act1") {
-      state.activePanel = "act1";
-    } else if (stage === "act2") {
-      if (!state.act1Completed) {
-        showToast("Please complete Act 1 before moving on to Act 2.");
-        return;
-      }
-      state.activePanel = "manor";
-    } else if (stage === "act4" || stage === "act3") {
-      if (!state.act2Completed) {
-        showToast("Please complete Act 2 before moving on to Act 3 / Final Verdict.");
-        return;
-      }
-      state.activePanel = "deduction";
-    } else if (stage === "verdict") {
-      if (!state.indictmentSubmitted) {
-        showToast("Submit your Final Verdict first to unlock The Full Story.");
-        return;
-      }
-      state.activePanel = "verdict";
-    }
-    saveState(true);
-    renderAll();
-    scrollToTopInstant();
-  }
-
   function showToast(msg) {
-    const box = document.getElementById("toast-container");
+    const container = document.getElementById("toast-container");
+    if (!container) return;
     const el = document.createElement("div");
     el.className = "toast";
     el.textContent = msg;
-    box.appendChild(el);
+    container.appendChild(el);
     setTimeout(() => {
       el.style.opacity = "0";
-      el.style.transition = "opacity 0.3s";
+      el.style.transition = "opacity 0.3s ease";
       setTimeout(() => el.remove(), 320);
-    }, 3800);
+    }, 2400);
   }
 
-  function openArtLightbox(src, caption, galleryItems = null, galleryIdx = 0) {
-    if (!src) return;
-    const lb = document.getElementById("art-lightbox");
-    const frame = lb ? lb.querySelector(".art-lightbox-frame") : null;
-    const img = document.getElementById("art-lightbox-img");
-    const cap = document.getElementById("art-lightbox-caption");
-    const nav = document.getElementById("art-lightbox-nav");
-    const counter = document.getElementById("art-lightbox-counter");
+  function scrollToTop() {
+    window.scrollTo({ top: 0, behavior: "instant" });
+  }
 
-    if (Array.isArray(galleryItems) && galleryItems.length > 1) {
-      lightboxGallery = { items: galleryItems, index: galleryIdx };
-      if (nav) nav.classList.remove("hidden");
-      if (counter) counter.textContent = `${galleryIdx + 1} / ${galleryItems.length}`;
-    } else {
-      lightboxGallery = { items: null, index: 0 };
-      if (nav) nav.classList.add("hidden");
-    }
-
-    if (frame) {
-      frame.classList.remove("tall-scroll");
-      frame.scrollTop = 0;
-    }
-    img.onload = () => {
-      if (frame && img.naturalWidth > 0 && img.naturalHeight > img.naturalWidth * 1.55) {
-        frame.classList.add("tall-scroll");
-        frame.scrollTop = 0;
-      }
+  // ================= FORENSIC SVGs (FINGERPRINTS, EARRING, SCALES, WAVEFORM) =================
+  function renderFingerprintSvg(fpId, color = "#e8be74", size = 44) {
+    // 7 visually distinct ridge patterns; White (fp_white) matches Pillbox, Pink (fp_pink) matches Tool Shed
+    const patterns = {
+      fp_red: `
+        <path d="M12,38 Q22,12 32,38" />
+        <path d="M8,34 Q22,6 36,34" />
+        <path d="M16,40 Q22,20 28,40" />
+        <path d="M6,26 Q22,2 38,26" />
+        <path d="M19,40 Q22,28 25,40" />`,
+      fp_white: `
+        <ellipse cx="22" cy="21" rx="4.5" ry="6.5" />
+        <ellipse cx="22" cy="21" rx="8.5" ry="11.5" />
+        <path d="M9,35 C8,18 13,6 22,6 C31,6 36,18 35,35" />
+        <path d="M14,39 C17,33 27,33 30,39" />
+        <path d="M6,28 C6,10 13,3 22,3 C31,3 38,10 38,28" />`,
+      fp_black: `
+        <path d="M6,32 Q22,22 38,32" />
+        <path d="M6,26 Q22,15 38,26" />
+        <path d="M7,20 Q22,8 37,20" />
+        <path d="M9,14 Q22,3 35,14" />
+        <path d="M8,38 Q22,30 36,38" />`,
+      fp_yellow: `
+        <path d="M10,38 C10,16 20,10 28,16 C34,21 32,34 22,34 C16,34 15,24 21,21 C26,19 28,26 24,29" />
+        <path d="M6,32 C6,10 18,4 31,11 C38,16 38,32 30,39" />
+        <path d="M14,40 C19,38 25,38 29,40" />`,
+      fp_blue: `
+        <path d="M34,38 C34,16 24,10 16,16 C10,21 12,34 22,34 C28,34 29,24 23,21 C18,19 16,26 20,29" />
+        <path d="M38,32 C38,10 26,4 13,11 C6,16 6,32 14,39" />
+        <path d="M15,40 C20,38 25,38 30,40" />`,
+      fp_pink: `
+        <path d="M7,36 L22,12 L37,36" />
+        <path d="M11,39 L22,19 L33,39" />
+        <path d="M16,40 L22,27 L28,40" />
+        <path d="M6,28 L22,5 L38,28" />
+        <line x1="22" y1="27" x2="22" y2="41" />`,
+      fp_housekeeper: `
+        <circle cx="22" cy="22" r="3" />
+        <path d="M14,22 A8,8 0 1,1 30,22" />
+        <path d="M10,26 A12,12 0 1,1 34,26" />
+        <path d="M7,32 A16,16 0 1,1 37,32" />
+        <path d="M13,38 Q22,32 31,38" />`
     };
-    img.src = src;
-    img.alt = caption || "Rose Manor Oil Painting";
-    cap.textContent = caption || "";
+    return `<svg width="${size}" height="${size}" viewBox="0 0 44 44" fill="none" stroke="${color}" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-label="Fingerprint ${fpId}">
+      ${patterns[fpId] || patterns.fp_red}
+    </svg>`;
+  }
+
+  function renderEarringSvg(size = 56) {
+    // Identical silver 5-petal small flower earring used in BOTH White Mask lining AND Blue Rose's sewing kit
+    return `<svg width="${size}" height="${size}" viewBox="0 0 60 60" fill="none" aria-label="Silver small flower earring">
+      <path d="M30,8 C36,8 39,14 34,20" stroke="#cfd8e3" stroke-width="2.2" stroke-linecap="round"/>
+      <g transform="translate(30,34)" fill="#dfe6ee" stroke="#9aa7b8" stroke-width="1.3">
+        <ellipse cx="0" cy="-9" rx="4.2" ry="6.5"/>
+        <ellipse cx="8.5" cy="-2.8" rx="4.2" ry="6.5" transform="rotate(72 8.5 -2.8)"/>
+        <ellipse cx="5.2" cy="7.3" rx="4.2" ry="6.5" transform="rotate(144 5.2 7.3)"/>
+        <ellipse cx="-5.2" cy="7.3" rx="4.2" ry="6.5" transform="rotate(216 -5.2 7.3)"/>
+        <ellipse cx="-8.5" cy="-2.8" rx="4.2" ry="6.5" transform="rotate(288 -8.5 -2.8)"/>
+        <circle cx="0" cy="0" r="3.4" fill="#ffffff" stroke="#7d8a9c"/>
+      </g>
+    </svg>`;
+  }
+
+  function renderDiagram(diagramId) {
+    if (!diagramId) return "";
+    switch (diagramId) {
+      case "scale_scarf_05mm":
+        return `<div class="diagram-plate">
+          <svg viewBox="0 0 420 120" fill="none">
+            <rect x="0" y="0" width="420" height="120" rx="8" fill="#17100b"/>
+            <text x="16" y="22" fill="#cfa156" font-size="11" font-family="monospace">FORENSIC CLOSE-UP · NECK LIGATURE MARK + COPPER FLECKS</text>
+            <rect x="16" y="36" width="388" height="32" rx="4" fill="#2d1c16" stroke="#634535"/>
+            ${Array.from({ length: 24 }, (_, i) => {
+              const x = 28 + i * 15;
+              return `<line x1="${x}" y1="39" x2="${x + 7}" y2="65" stroke="#c77a42" stroke-width="2.2"/>`;
+            }).join("")}
+            <circle cx="105" cy="52" r="2.2" fill="#f3b268"/><circle cx="240" cy="48" r="2.2" fill="#f3b268"/><circle cx="315" cy="56" r="2.2" fill="#f3b268"/>
+            <line x1="28" y1="88" x2="103" y2="88" stroke="#f0dbb3" stroke-width="1.6"/>
+            <line x1="28" y1="82" x2="28" y2="94" stroke="#f0dbb3" stroke-width="1.6"/>
+            <line x1="43" y1="84" x2="43" y2="92" stroke="#f0dbb3" stroke-width="1.2"/>
+            <line x1="58" y1="84" x2="58" y2="92" stroke="#f0dbb3" stroke-width="1.2"/>
+            <line x1="73" y1="84" x2="73" y2="92" stroke="#f0dbb3" stroke-width="1.2"/>
+            <line x1="88" y1="84" x2="88" y2="92" stroke="#f0dbb3" stroke-width="1.2"/>
+            <line x1="103" y1="82" x2="103" y2="94" stroke="#f0dbb3" stroke-width="1.6"/>
+            <text x="116" y="92" fill="#f0dbb3" font-size="12" font-family="monospace">Spiral pitch: 0.5 mm (copper dust in grooves)</text>
+            <text x="16" y="111" fill="#c5b49c" font-size="10.5" font-family="sans-serif">Also noted: Needle puncture on left neck · Top two collar buttons unbuttoned</text>
+          </svg>
+        </div>`;
+
+      case "bronze_mask_strap":
+        return `<div class="diagram-plate">
+          <svg viewBox="0 0 420 96" fill="none">
+            <rect x="0" y="0" width="420" height="96" rx="8" fill="#17100b"/>
+            <text x="16" y="22" fill="#cfa156" font-size="11" font-family="monospace">MASK STRAP WEAVE · DIAMOND-LATTICE METAL BRAID</text>
+            <g stroke="#b8986b" stroke-width="1.6">
+              ${Array.from({ length: 14 }, (_, i) => {
+                const x = 20 + i * 26;
+                return `<polygon points="${x},54 ${x + 13},40 ${x + 26},54 ${x + 13},68" fill="rgba(184,152,107,0.12)"/>`;
+              }).join("")}
+            </g>
+            <text x="16" y="86" fill="#c5b49c" font-size="11" font-family="sans-serif">Lead residue inside forehead dent (did not penetrate) · Small round hole in west glass pane</text>
+          </svg>
+        </div>`;
+
+      case "new_gloves_thorn":
+        return `<div class="diagram-plate">
+          <svg viewBox="0 0 420 155" fill="none">
+            <rect x="0" y="0" width="420" height="155" rx="8" fill="#17100b"/>
+            <text x="16" y="22" fill="#cfa156" font-size="11" font-family="monospace">TURNED-OUT RIGHT GLOVE · GIFT CARD</text>
+            <rect x="18" y="34" width="175" height="106" rx="10" fill="#231914" stroke="#5b4331"/>
+            <path d="M96,118 L106,66 L116,118 Z" fill="#6b3022" stroke="#d99768" stroke-width="1.4"/>
+            <circle cx="106" cy="64" r="5" fill="#82c985" opacity="0.85"/>
+            <ellipse cx="128" cy="66" rx="5" ry="3" fill="#e8be74"/>
+            <circle cx="122" cy="66" r="2.5" fill="#e8be74"/>
+            <text x="28" y="132" fill="#c5b49c" font-size="10" font-family="monospace">Rose thorn + sap (ant unharmed)</text>
+            <rect x="214" y="38" width="188" height="98" rx="6" fill="#f3e7cf" stroke="#cfa156" stroke-width="1.5"/>
+            <text x="230" y="72" fill="#2b1b12" font-size="13" font-family="Georgia,serif" font-style="italic">“May the blossoms</text>
+            <text x="230" y="92" fill="#2b1b12" font-size="13" font-family="Georgia,serif" font-style="italic">flourish.”</text>
+            <text x="330" y="120" fill="#2f5fa8" font-size="13" font-family="Georgia,serif" font-weight="bold">— Blue</text>
+          </svg>
+        </div>`;
+
+      case "greenhouse_floor_map":
+        return `<div class="diagram-plate">
+          <svg viewBox="0 0 420 130" fill="none">
+            <rect x="0" y="0" width="420" height="130" rx="8" fill="#131c22"/>
+            <text x="16" y="22" fill="#9ce6cb" font-size="11" font-family="monospace">23:00–23:05 MISTING SPRINKLERS · DRY / WET BOUNDARY</text>
+            <rect x="16" y="34" width="388" height="82" rx="6" fill="#1c2a33" stroke="#3c5e72"/>
+            <ellipse cx="220" cy="74" rx="82" ry="26" fill="#3a2c21" stroke="#cfa156" stroke-dasharray="4 3"/>
+            <text x="164" y="78" fill="#f0dbb3" font-size="11" font-family="monospace">DRY GRAVEL (UNDER BODY)</text>
+            <g fill="#7bb6d4" opacity="0.85">
+              <ellipse cx="48" cy="74" rx="6" ry="3"/><ellipse cx="68" cy="68" rx="6" ry="3"/>
+              <ellipse cx="88" cy="74" rx="6" ry="3"/><ellipse cx="108" cy="68" rx="6" ry="3"/>
+              <ellipse cx="108" cy="84" rx="6" ry="3"/><ellipse cx="88" cy="88" rx="6" ry="3"/>
+              <ellipse cx="68" cy="84" rx="6" ry="3"/><ellipse cx="48" cy="88" rx="6" ry="3"/>
+            </g>
+            <text x="26" y="52" fill="#9ce6cb" font-size="10" font-family="monospace">Small shoeprints in &amp; out (on WET gravel)</text>
+          </svg>
+        </div>`;
+
+      case "study_wine_note":
+        return `<div class="diagram-plate">
+          <svg viewBox="0 0 420 90" fill="none">
+            <rect x="0" y="0" width="420" height="90" rx="8" fill="#17100b"/>
+            <rect x="18" y="14" width="384" height="62" rx="6" fill="#f3e7cf" stroke="#cfa156"/>
+            <text x="34" y="42" fill="#2b1b12" font-size="14" font-family="Georgia,serif" font-style="italic">“10:15 PM, to the Gardener.”</text>
+            <text x="330" y="64" fill="#b31d2c" font-size="14" font-family="Georgia,serif" font-weight="bold">— Red</text>
+          </svg>
+        </div>`;
+
+      case "botanical_nightbell":
+        return `<div class="diagram-plate">
+          <svg viewBox="0 0 420 155" fill="none">
+            <rect x="0" y="0" width="420" height="155" rx="8" fill="#f2e6cf" stroke="#cfa156" stroke-width="1.5"/>
+            <text x="20" y="28" fill="#5e3a20" font-size="11" font-family="monospace">BOTANICAL ATLAS · PAGE 114</text>
+            <text x="20" y="54" fill="#22150c" font-size="20" font-family="Georgia,serif" font-weight="bold">Nightbell</text>
+            <text x="20" y="72" fill="#6b513b" font-size="12" font-family="Georgia,serif" font-style="italic">Campanula noctis</text>
+            <text x="20" y="98" fill="#2b1b12" font-size="12" font-family="sans-serif">• Toxic sap, completely tasteless when mixed in wine.</text>
+            <text x="20" y="118" fill="#2b1b12" font-size="12" font-family="sans-serif">• Onset delayed by 1 full hour after ingestion:</text>
+            <text x="28" y="136" fill="#8f1826" font-size="12" font-family="sans-serif" font-weight="bold">First crimson rash, followed by deep coma.</text>
+            <ellipse cx="386" cy="26" rx="14" ry="8" fill="#c92439" opacity="0.72" transform="rotate(-18 386 26)"/>
+            <text x="328" y="48" fill="#8f1826" font-size="9.5" font-family="monospace">Lipstick smudge</text>
+          </svg>
+        </div>`;
+
+      case "rooftop_ammo":
+        return `<div class="diagram-plate">
+          <svg viewBox="0 0 420 82" fill="none">
+            <rect x="0" y="0" width="420" height="82" rx="8" fill="#17100b"/>
+            <text x="16" y="22" fill="#cfa156" font-size="11" font-family="monospace">ROOFTOP RECOVERED AMMUNITION</text>
+            <rect x="18" y="34" width="120" height="34" rx="6" fill="rgba(179,29,44,0.28)" stroke="#d93848"/>
+            <text x="30" y="55" fill="#ffb8bf" font-size="11" font-family="monospace">1× LIVE (SPENT)</text>
+            <rect x="150" y="34" width="250" height="34" rx="6" fill="rgba(207,161,86,0.12)" stroke="#cfa156"/>
+            <text x="164" y="55" fill="#f0dbb3" font-size="11" font-family="monospace">7× BLANKS REMAINING IN MAGAZINE</text>
+          </svg>
+        </div>`;
+
+      case "balcony_cufflink":
+        return `<div class="diagram-plate">
+          <svg viewBox="0 0 420 82" fill="none">
+            <rect x="0" y="0" width="420" height="82" rx="8" fill="#17100b"/>
+            <circle cx="52" cy="41" r="24" fill="#d9ad5b" stroke="#fff0cc" stroke-width="2"/>
+            <text x="43" y="49" fill="#21140b" font-size="24" font-family="Georgia,serif" font-weight="bold">A</text>
+            <text x="92" y="36" fill="#f0dbb3" font-size="13" font-family="Georgia,serif">Gold cufflink engraved with “A” (Ashford)</text>
+            <text x="92" y="56" fill="#c5b49c" font-size="11" font-family="monospace">Found beside crowbar &amp; 2 missing stone planters</text>
+          </svg>
+        </div>`;
+
+      case "toolshed_blood_fp":
+        return `<div class="diagram-plate">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:14px;flex-wrap:wrap">
+            <div style="display:flex;align-items:center;gap:12px">
+              <div style="padding:8px;border-radius:8px;background:rgba(179,29,44,0.2);border:1px solid #d93848">
+                ${renderFingerprintSvg("fp_pink", "#ff6b78", 54)}
+              </div>
+              <div>
+                <div style="font-family:var(--font-mono);font-size:0.74rem;color:#ff9aa4">BLOODY FINGERPRINT ON SHARD</div>
+                <div style="font-size:0.86rem;color:var(--text-muted)">Compare with Character Cards</div>
+              </div>
+            </div>
+            <div style="padding:10px 14px;border-radius:8px;background:#f2e6cf;color:#21140b;font-family:var(--font-mono);font-size:0.84rem;font-weight:700">
+              CABINET ALARM · 22:47
+            </div>
+          </div>
+        </div>`;
+
+      case "pillbox_biometric":
+        return `<div class="diagram-plate">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:14px;flex-wrap:wrap">
+            <div style="display:flex;align-items:center;gap:12px">
+              <div style="padding:8px;border-radius:8px;background:rgba(45,157,120,0.18);border:1px solid #9ce6cb">
+                ${renderFingerprintSvg("fp_white", "#9ce6cb", 54)}
+              </div>
+              <div>
+                <div style="font-family:var(--font-mono);font-size:0.74rem;color:#9ce6cb">SAVED BIOMETRIC PRINT</div>
+                <div style="font-size:0.86rem;color:var(--text-muted)">Same finger opened both times</div>
+              </div>
+            </div>
+            <div style="padding:10px 14px;border-radius:8px;background:#0e1b18;border:1px solid #2d9d78;color:#9ce6cb;font-family:var(--font-mono);font-size:0.84rem">
+              OPENED: 22:43<br/>OPENED: 22:51<br/><span style="color:#ff8590">23:30 DOSE: RED TABLETS (FULL)</span>
+            </div>
+          </div>
+        </div>`;
+
+      case "white_mask_earring":
+        return `<div class="diagram-plate">
+          <div style="display:grid;grid-template-columns:1fr auto;gap:14px;align-items:center">
+            <div>
+              <div style="font-family:var(--font-mono);font-size:0.74rem;color:var(--gold);margin-bottom:6px">STRAP HOLES &amp; LINING DETAIL</div>
+              <svg viewBox="0 0 260 56" fill="none">
+                <rect x="6" y="18" width="248" height="20" rx="10" fill="#2c1e16" stroke="#cfa156"/>
+                <circle cx="48" cy="28" r="3.5" fill="#0b0705" stroke="#8f7d66"/>
+                <circle cx="96" cy="28" r="5" fill="#e8be74"/>
+                <circle cx="144" cy="28" r="3.5" fill="#0b0705" stroke="#8f7d66"/>
+                <circle cx="192" cy="28" r="3.5" fill="#0b0705" stroke="#8f7d66"/>
+                <circle cx="234" cy="28" r="5.5" fill="#0b0705" stroke="#d93848" stroke-width="2"/>
+                <text x="72" y="12" fill="#e8be74" font-size="9.5" font-family="monospace">2nd (Buckled)</text>
+                <text x="180" y="52" fill="#ff9aa4" font-size="9.5" font-family="monospace">Last (Most worn)</text>
+              </svg>
+            </div>
+            <div style="text-align:center;padding:8px 12px;border-radius:10px;background:rgba(207,161,86,0.1);border:1px solid var(--border-strong)">
+              ${renderEarringSvg(54)}
+              <div style="font-family:var(--font-mono);font-size:0.68rem;color:var(--gold-soft)">Snagged in lining</div>
+            </div>
+          </div>
+        </div>`;
+
+      case "access_log_table":
+        return `<div class="diagram-plate">
+          <div style="font-family:var(--font-mono);font-size:0.74rem;color:var(--gold);margin-bottom:8px">MANOR RFID ACCESS LOG · CORRIDOR STILL: 22:45</div>
+          <table class="data-table" style="margin-top:0;font-size:0.84rem">
+            <thead><tr><th>Time</th><th>Mask Chip</th><th>Location</th></tr></thead>
+            <tbody>
+              <tr><td>22:28</td><td style="color:#7ab0ff">Blue</td><td>Music Room — IN</td></tr>
+              <tr><td>22:33</td><td style="color:#f5ecdc">White</td><td>Cloakroom — IN</td></tr>
+              <tr><td>22:41</td><td style="color:#f5ecdc">White</td><td>Greenhouse — IN</td></tr>
+              <tr><td>22:53</td><td style="color:#f5ecdc">White</td><td>Greenhouse — OUT</td></tr>
+              <tr><td>23:05</td><td style="color:#f5ecdc">White</td><td>Cloakroom — OUT</td></tr>
+              <tr><td>23:10</td><td style="color:#7ab0ff">Blue</td><td>Music Room — OUT</td></tr>
+            </tbody>
+          </table>
+        </div>`;
+
+      case "luggage_red":
+        return `<div class="diagram-plate">
+          <svg viewBox="0 0 420 132" fill="none">
+            <rect x="0" y="0" width="420" height="132" rx="8" fill="#1b110e"/>
+            <text x="16" y="22" fill="#d93848" font-size="11" font-family="monospace">FALSE BOTTOM · RED ROSE'S VANITY CASE</text>
+            <rect x="18" y="34" width="128" height="84" rx="8" fill="#261814" stroke="#8c454e"/>
+            <rect x="64" y="48" width="36" height="54" rx="6" fill="rgba(220,235,245,0.16)" stroke="#cfd8e3"/>
+            <rect x="68" y="64" width="28" height="24" fill="#f2e6cf"/>
+            <text x="70" y="79" fill="#8f1826" font-size="8.5" font-family="monospace" font-weight="bold">Nightb..</text>
+            <rect x="162" y="34" width="240" height="84" rx="6" fill="#f2e6cf" stroke="#cfa156"/>
+            <text x="174" y="58" fill="#2b1b12" font-size="11.5" font-family="Georgia,serif">“I still have the tape.</text>
+            <text x="174" y="78" fill="#2b1b12" font-size="11.5" font-family="Georgia,serif">You owe me more than a film.”</text>
+            <text x="292" y="104" fill="#5e3a20" font-size="11" font-family="Georgia,serif" font-style="italic">— The Gardener</text>
+          </svg>
+        </div>`;
+
+      case "luggage_white":
+        return `<div class="diagram-plate">
+          <svg viewBox="0 0 420 138" fill="none">
+            <rect x="0" y="0" width="420" height="138" rx="8" fill="#171412"/>
+            <text x="16" y="22" fill="#e6e1d6" font-size="11" font-family="monospace">WHITE ROSE'S MEDICAL CASE</text>
+            <rect x="18" y="34" width="182" height="90" rx="8" fill="#231c18" stroke="#857a6e"/>
+            <text x="28" y="54" fill="#f0dbb3" font-size="10.5" font-family="monospace">2× EMPTY AMPOULES</text>
+            <text x="28" y="74" fill="#c5b49c" font-size="10" font-family="sans-serif">Sedative — Alone: slowed reflexes.</text>
+            <text x="28" y="92" fill="#ff9aa4" font-size="10" font-family="sans-serif" font-weight="bold">With red tablets: respiratory arrest.</text>
+            <rect x="212" y="34" width="190" height="90" rx="6" fill="#f2e6cf" stroke="#cfa156"/>
+            <text x="224" y="54" fill="#5e3a20" font-size="9.5" font-family="monospace">MANOR SECURITY MANUAL</text>
+            <text x="224" y="80" fill="#2b1b12" font-size="11" font-family="Georgia,serif">Access sensors log every</text>
+            <text x="224" y="98" fill="#2b1b12" font-size="11" font-family="Georgia,serif">mask's movements.</text>
+            <line x1="224" y1="84" x2="386" y2="84" stroke="#b31d2c" stroke-width="2"/>
+            <line x1="224" y1="102" x2="342" y2="102" stroke="#b31d2c" stroke-width="2"/>
+          </svg>
+        </div>`;
+
+      case "luggage_black":
+        return `<div class="diagram-plate">
+          <svg viewBox="0 0 420 124" fill="none">
+            <rect x="0" y="0" width="420" height="124" rx="8" fill="#14161a"/>
+            <text x="16" y="22" fill="#8c96a6" font-size="11" font-family="monospace">BLACK ROSE'S HARD CASE</text>
+            <rect x="18" y="34" width="248" height="74" rx="6" fill="#1e2229" stroke="#535c6b"/>
+            <path d="M34,76 L108,76 L124,62 L248,62 L248,70 L132,70 L118,86 L34,86 Z" fill="#0d0f12" stroke="#6f7a8c" stroke-dasharray="3 2"/>
+            <text x="34" y="52" fill="#9ea8b8" font-size="10" font-family="monospace">EMPTY RIFLE CUTOUT · 8 LIVE ROUNDS MISSING</text>
+            <rect x="280" y="34" width="122" height="74" rx="6" fill="#2a1d17" stroke="#d93848"/>
+            <text x="292" y="64" fill="#f0dbb3" font-size="11" font-family="Georgia,serif">Photo tucked in lid:</text>
+            <text x="292" y="84" fill="#ff9aa4" font-size="11.5" font-family="Georgia,serif" font-weight="bold">Celeste Vance</text>
+          </svg>
+        </div>`;
+
+      case "luggage_yellow":
+        return `<div class="diagram-plate">
+          <svg viewBox="0 0 420 124" fill="none">
+            <rect x="0" y="0" width="420" height="124" rx="8" fill="#1b160e"/>
+            <text x="16" y="22" fill="#e0a938" font-size="11" font-family="monospace">YELLOW ROSE'S DUFFEL BAG</text>
+            <rect x="18" y="34" width="222" height="74" rx="6" fill="#f2e6cf" stroke="#cfa156"/>
+            <text x="30" y="56" fill="#5e3a20" font-size="10" font-family="monospace">DRAFT WILL (3 DEBT NOTICES BELOW)</text>
+            <text x="30" y="84" fill="#2b1b12" font-size="13" font-family="Georgia,serif">Heir: Julian Ashford</text>
+            <line x1="68" y1="80" x2="195" y2="80" stroke="#b31d2c" stroke-width="2.5"/>
+            <rect x="252" y="34" width="150" height="74" rx="6" fill="#24201c" stroke="#9e958a"/>
+            <text x="264" y="64" fill="#e6e1d6" font-size="10.5" font-family="monospace">SCUFFED GLOVES</text>
+            <text x="264" y="84" fill="#c5b49c" font-size="10" font-family="sans-serif">Dusted in pale stone powder</text>
+          </svg>
+        </div>`;
+
+      case "luggage_blue":
+        // CRITICAL: Shows the music player screen AND the open sewing kit containing the IDENTICAL silver flower earring!
+        return `<div class="diagram-plate">
+          <div style="display:grid;grid-template-columns:1.25fr 0.95fr;gap:14px;align-items:stretch">
+            <div style="padding:14px;border-radius:10px;background:#0e1522;border:1px solid #4a80d4">
+              <div style="font-family:var(--font-mono);font-size:0.72rem;color:#8bb8ff;margin-bottom:8px">PORTABLE MUSIC PLAYER</div>
+              <div style="font-family:var(--font-serif);font-size:1.08rem;color:#fff6e6;margin-bottom:6px">Last Played: “The Winter Rose”</div>
+              <div style="font-family:var(--font-mono);font-size:0.84rem;color:#9ce6cb">Duration: 26:00</div>
+              <div style="font-family:var(--font-mono);font-size:0.84rem;color:#e8be74;margin-top:4px">Recorded: Today 20:40</div>
+            </div>
+            <div style="padding:12px;border-radius:10px;background:#1e1612;border:1px solid rgba(207,161,86,0.45);display:flex;flex-direction:column;align-items:center;justify-content:center;gap:4px">
+              <div style="font-family:var(--font-mono);font-size:0.7rem;color:var(--text-muted)">OPEN SEWING KIT</div>
+              <div style="display:flex;align-items:center;gap:10px">
+                <svg width="46" height="46" viewBox="0 0 46 46" fill="none">
+                  <rect x="6" y="10" width="12" height="26" rx="3" fill="#4a80d4" stroke="#8bb8ff"/>
+                  <line x1="26" y1="8" x2="36" y2="38" stroke="#cfd8e3" stroke-width="2"/>
+                </svg>
+                ${renderEarringSvg(54)}
+              </div>
+            </div>
+          </div>
+        </div>`;
+
+      case "luggage_pink":
+        return `<div class="diagram-plate">
+          <div style="padding:12px;border-radius:8px;background:#f2e6cf;color:#2b1b12;font-family:Georgia,serif;font-size:0.9rem">
+            <div style="font-family:var(--font-mono);font-size:0.72rem;color:#8f1826;margin-bottom:4px">INTERVIEW NOTEBOOK &amp; PHOTO REVERSE</div>
+            <p style="margin-bottom:6px"><strong>Notebook:</strong> “My father Thomas Fletcher was not the arsonist. Clara Linwood had a child, taken in by relatives under a new surname. Where?”</p>
+            <p style="margin:0"><strong>Back of photo:</strong> “14th birthday — L-06 bloomed. Spring, twenty years ago.”</p>
+          </div>
+        </div>`;
+
+      case "luggage_housekeeper":
+        return `<div class="diagram-plate">
+          <div style="padding:12px;border-radius:8px;background:#f2e6cf;color:#2b1b12;font-family:Georgia,serif;font-size:0.92rem">
+            <div style="font-family:var(--font-mono);font-size:0.72rem;color:#5e3a20;margin-bottom:4px">CONCERT PROGRAM · PENCIL MARGIN NOTE</div>
+            <p style="margin:0"><em>Next to Movement II of “The Winter Rose”:</em><br/>
+            <strong>“8:54 PM — paused half a beat, missed one note. What's wrong with Miss Ward today?”</strong></p>
+          </div>
+        </div>`;
+
+      case "garden_path_height":
+        return `<div class="diagram-plate">
+          <svg viewBox="0 0 420 138" fill="none">
+            <rect x="0" y="0" width="420" height="138" rx="8" fill="#0d1216"/>
+            <text x="16" y="20" fill="#9ce6cb" font-size="11" font-family="monospace">CAM-04 · 22:56 · HEIGHT REFERENCE (STONE LANTERN = 150 cm)</text>
+            <line x1="60" y1="32" x2="60" y2="124" stroke="#6f7a8c" stroke-width="1.2"/>
+            <line x1="54" y1="36" x2="380" y2="36" stroke="#475361" stroke-dasharray="3 3"/>
+            <text x="16" y="40" fill="#9ea8b8" font-size="9.5" font-family="monospace">180 cm</text>
+            <line x1="54" y1="52" x2="380" y2="52" stroke="#cfa156" stroke-dasharray="3 3"/>
+            <text x="16" y="56" fill="#e8be74" font-size="9.5" font-family="monospace">170 cm</text>
+            <line x1="54" y1="68" x2="380" y2="68" stroke="#cfa156" stroke-dasharray="3 3"/>
+            <text x="16" y="72" fill="#e8be74" font-size="9.5" font-family="monospace">160 cm</text>
+            <line x1="54" y1="84" x2="380" y2="84" stroke="#9ce6cb" stroke-dasharray="3 3"/>
+            <text x="16" y="88" fill="#9ce6cb" font-size="9.5" font-family="monospace">150 cm</text>
+            <!-- Stone lantern top right at 150 cm line -->
+            <rect x="118" y="84" width="26" height="40" fill="#525d69"/>
+            <polygon points="112,84 150,84 131,74" fill="#6b7785"/>
+            <text x="98" y="134" fill="#9ce6cb" font-size="9" font-family="monospace">Lantern (150 cm)</text>
+            <!-- Cloaked White-Mask Figure peaking at ~166 cm -->
+            <ellipse cx="256" cy="64" rx="10" ry="12" fill="#f5ecdc"/>
+            <path d="M236,124 L244,76 L268,76 L276,124 Z" fill="#1e242b" stroke="#6f7a8c"/>
+            <text x="292" y="64" fill="#e8be74" font-size="11" font-family="monospace">Figure ≈ 160–170 cm</text>
+          </svg>
+        </div>`;
+
+      case "mask_gallery_plaque":
+        return `<div class="diagram-plate">
+          <div style="padding:12px 14px;border-radius:8px;background:#231811;border:1px solid var(--border-strong);font-family:var(--font-serif);color:var(--gold-soft)">
+            <div style="font-family:var(--font-mono);font-size:0.72rem;color:var(--gold);margin-bottom:4px">GALLERY WALL PLAQUE</div>
+            “Every Rose Night mask contains an embedded chip. Estate access sensors identify wearers solely by this chip.”
+          </div>
+        </div>`;
+
+      case "study_audio_waveform":
+        // CRITICAL: Continuous piano wave from 22:32 to 22:55 with a VISUAL BREAK at 22:46 (NOT mentioned in text!)
+        // and a loud spike at 22:48 while piano wave continues!
+        return `<div class="diagram-plate">
+          <svg viewBox="0 0 460 165" fill="none">
+            <rect x="0" y="0" width="460" height="165" rx="8" fill="#120e0b"/>
+            <text x="14" y="20" fill="#cfa156" font-size="10.5" font-family="monospace">STUDY VOICE-ACTIVATED RECORDER · 22:30 — 22:55</text>
+            <!-- Time axis -->
+            <line x1="20" y1="138" x2="440" y2="138" stroke="#6f5d4b"/>
+            ${[
+              { t: "22:30", x: 20 },
+              { t: "22:32", x: 54 },
+              { t: "22:40", x: 188 },
+              { t: "22:43", x: 238 },
+              { t: "22:46", x: 289 },
+              { t: "22:48", x: 322 },
+              { t: "22:55", x: 440 }
+            ]
+              .map(
+                (m) => `
+              <line x1="${m.x}" y1="30" x2="${m.x}" y2="142" stroke="rgba(207,161,86,0.16)"/>
+              <text x="${m.x - 14}" y="155" fill="#c5b49c" font-size="9" font-family="monospace">${m.t}</text>`
+              )
+              .join("")}
+            <!-- Upper track: room voices & 22:48 gunshot peak -->
+            <line x1="20" y1="68" x2="440" y2="68" stroke="#3a2a1e"/>
+            <!-- 22:43 voice burst -->
+            <path d="M232,68 L236,54 L240,80 L244,50 L248,78 L252,58 L256,68" stroke="#ff9aa4" stroke-width="1.6"/>
+            <text x="180" y="42" fill="#ff9aa4" font-size="9" font-family="monospace">22:43 Voice (film/tape)</text>
+            <!-- 22:48 loud spike -->
+            <path d="M318,68 L321,30 L324,96 L327,48 L331,74 L335,68" stroke="#ff5c6c" stroke-width="2.2"/>
+            <text x="334" y="42" fill="#ff8590" font-size="9" font-family="monospace">22:48 Spike + “What was that?”</text>
+            <!-- Lower track: distant piano music 22:32..22:55 with a clean pause right at 22:46 (x=286..295) -->
+            <text x="22" y="102" fill="#7ab0ff" font-size="9" font-family="monospace">Distant piano:</text>
+            <path d="${Array.from({ length: 78 }, (_, i) => {
+              const x = 54 + i * 5;
+              if (x > 440) return "";
+              // Visual break at 22:46 (x = 285..295)
+              if (x >= 285 && x <= 295) return `M${x},118 L${x + 4},118 `;
+              const amp = i % 2 === 0 ? -9 : 9;
+              return `${i === 0 || x === 299 ? "M" : "L"}${x},${118 + amp} `;
+            }).join("")}" stroke="#7ab0ff" stroke-width="1.6"/>
+          </svg>
+        </div>`;
+
+      case "terrace_mannequin_8":
+        return `<div class="diagram-plate">
+          <div style="font-family:var(--font-mono);font-size:0.78rem;color:var(--gold-soft)">
+            BASE PLATE STAMP: <strong style="color:var(--gold-bright)">#8</strong> · Draped in black cloak · Both arms extended straight forward (piano posture) · No paint or rose marks on face
+          </div>
+        </div>`;
+
+      case "music_room_speaker":
+        return `<div class="diagram-plate">
+          <svg viewBox="0 0 420 128" fill="none">
+            <rect x="0" y="0" width="420" height="128" rx="8" fill="#14110f"/>
+            <text x="16" y="22" fill="#cfa156" font-size="11" font-family="monospace">MUSIC ROOM AMPLIFIER · POWER ON</text>
+            <rect x="24" y="34" width="110" height="78" rx="8" fill="#211d1a" stroke="#6b5c4d" stroke-width="1.5"/>
+            <circle cx="79" cy="74" r="24" fill="#12100e" stroke="#4d433a" stroke-width="2"/>
+            <circle cx="118" cy="46" r="4.5" fill="#2ee6a6"/>
+            <text x="92" y="49" fill="#9ce6cb" font-size="8.5" font-family="monospace">ON</text>
+            <path d="M134,88 C190,88 210,108 264,96 C300,88 320,76 350,86" stroke="#cfd8e3" stroke-width="2.5" stroke-linecap="round"/>
+            <rect x="350" y="83" width="18" height="6" rx="2" fill="#e8be74"/>
+            <text x="166" y="64" fill="#f0dbb3" font-size="11.5" font-family="sans-serif">Volume turned high · Audio cable plugged in,</text>
+            <text x="166" y="82" fill="#ff9aa4" font-size="11.5" font-family="sans-serif">other end dangling empty by the piano bench</text>
+          </svg>
+        </div>`;
+
+      case "scale_piano_05mm":
+        return `<div class="diagram-plate">
+          <svg viewBox="0 0 420 108" fill="none">
+            <rect x="0" y="0" width="420" height="108" rx="8" fill="#17100b"/>
+            <text x="16" y="22" fill="#cfa156" font-size="11" font-family="monospace">SLACK BASS STRING · COPPER WINDING + GREY WOOL FIBERS</text>
+            <rect x="16" y="34" width="388" height="24" rx="4" fill="#291c14" stroke="#634535"/>
+            ${Array.from({ length: 24 }, (_, i) => {
+              const x = 28 + i * 15;
+              return `<line x1="${x}" y1="36" x2="${x + 7}" y2="56" stroke="#d9894a" stroke-width="2.4"/>`;
+            }).join("")}
+            <path d="M150,42 C158,34 170,52 178,44" stroke="#b9c0c7" stroke-width="2"/>
+            <path d="M270,48 C280,38 292,54 300,45" stroke="#b9c0c7" stroke-width="2"/>
+            <line x1="28" y1="78" x2="103" y2="78" stroke="#f0dbb3" stroke-width="1.6"/>
+            <line x1="28" y1="72" x2="28" y2="84" stroke="#f0dbb3" stroke-width="1.6"/>
+            <line x1="103" y1="72" x2="103" y2="84" stroke="#f0dbb3" stroke-width="1.6"/>
+            <text x="116" y="82" fill="#9ce6cb" font-size="12" font-family="monospace">Coil pitch: 0.5 mm (matches scarf ligature)</text>
+          </svg>
+        </div>`;
+
+      case "scale_wire_2mm":
+        return `<div class="diagram-plate">
+          <svg viewBox="0 0 420 108" fill="none">
+            <rect x="0" y="0" width="420" height="108" rx="8" fill="#17100b"/>
+            <text x="16" y="22" fill="#cfa156" font-size="11" font-family="monospace">TRELLIS COPPER WIRE · WIDE SPIRAL WRAP</text>
+            <rect x="16" y="34" width="388" height="24" rx="4" fill="#291c14" stroke="#634535"/>
+            ${Array.from({ length: 7 }, (_, i) => {
+              const x = 28 + i * 56;
+              return `<line x1="${x}" y1="36" x2="${x + 22}" y2="56" stroke="#d9894a" stroke-width="3.2"/>`;
+            }).join("")}
+            <line x1="28" y1="78" x2="140" y2="78" stroke="#f0dbb3" stroke-width="1.6"/>
+            <line x1="28" y1="72" x2="28" y2="84" stroke="#f0dbb3" stroke-width="1.6"/>
+            <line x1="140" y1="72" x2="140" y2="84" stroke="#f0dbb3" stroke-width="1.6"/>
+            <text x="154" y="82" fill="#ff9aa4" font-size="12" font-family="monospace">Spiral pitch: 2.0 mm (Work slip: tied rose canes yesterday)</text>
+          </svg>
+        </div>`;
+
+      case "gardener_journal_entry":
+        return `<div class="diagram-plate">
+          <div style="padding:14px 16px;border-radius:8px;background:#f2e6cf;color:#2b1b12;font-family:Georgia,serif;font-size:0.92rem;line-height:1.7">
+            <div style="font-weight:700;border-bottom:1px solid #c2a57a;padding-bottom:4px;margin-bottom:8px">Pruning — Tonight</div>
+            <div><strong>Red:</strong> in the glass. &nbsp;·&nbsp; <strong>Black:</strong> magazine swapped.</div>
+            <div><strong>Yellow:</strong> keep him away from my car. &nbsp;·&nbsp; <strong>Blue:</strong> gifted me new gloves.</div>
+            <div><strong>Pink:</strong> digging into that fire.</div>
+            <div style="margin-top:4px;color:#5e3a20"><strong>White:</strong> thornless. The only stem that needs no pruning.</div>
+          </div>
+        </div>`;
+
+      case "safe_fire_archive":
+        return `<div class="diagram-plate">
+          <div style="padding:14px 16px;border-radius:8px;background:#231811;border:1px solid var(--border-strong);font-size:0.88rem;line-height:1.7">
+            <div style="font-family:var(--font-mono);font-size:0.72rem;color:var(--gold);margin-bottom:6px">GREENHOUSE FIRE ARCHIVE · 20 YEARS AGO</div>
+            <div><strong>Deceased:</strong> Rose Breeder Clara Linwood</div>
+            <div><strong>Death Certificate Signed:</strong> Dr. Simon Hale</div>
+            <div><strong>Case Closure Signed:</strong> Officer Marcus Cole</div>
+            <div><strong>Eyewitness Statement:</strong> Celeste Vance</div>
+            <div><strong>Responsible Party:</strong> Electrician Thomas Fletcher</div>
+          </div>
+        </div>`;
+
+      default:
+        return "";
+    }
+  }
+
+  // ================= AUDIO & VIEW HELPERS =================
+  function syncAudioButtons() {
+    const isMuted = !window.RoseAudio || window.RoseAudio.isMuted();
+    const label = isMuted ? "🔇 Music: OFF" : "🔊 Music: ON";
+    ["home-audio-btn", "rules-audio-btn"].forEach((id) => {
+      const el = document.getElementById(id);
+      if (el) el.textContent = label;
+    });
+    const topBtn = document.getElementById("btn-toggle-audio");
+    if (topBtn) topBtn.textContent = isMuted ? "🔇" : "🔊";
+  }
+
+  function toggleAudio() {
+    if (!window.RoseAudio) return;
+    window.RoseAudio.toggleMute();
+    syncAudioButtons();
+  }
+
+  function applyView() {
+    document.body.setAttribute("data-view", state.view || "laptop");
+    const homeBtn = document.getElementById("home-view-btn");
+    if (homeBtn) homeBtn.textContent = state.view === "tv" ? "📺 TV View" : "💻 Laptop View";
+    const topBtn = document.getElementById("btn-toggle-view");
+    if (topBtn) topBtn.textContent = state.view === "tv" ? "📺" : "💻";
+  }
+
+  function toggleView() {
+    state.view = state.view === "tv" ? "laptop" : "tv";
+    applyView();
+    saveState();
+    showToast(state.view === "tv" ? "Switched to TV / Projector text size" : "Switched to Laptop / Desktop view");
+  }
+
+  // ================= LIGHTBOX & MODAL =================
+  function openLightbox(src, caption) {
+    const lb = document.getElementById("art-lightbox");
+    document.getElementById("art-lightbox-img").src = src;
+    document.getElementById("art-lightbox-caption").textContent = caption || "";
     lb.classList.remove("hidden");
   }
 
-  function stepLightboxGallery(delta) {
-    if (!lightboxGallery.items || !lightboxGallery.items.length) return;
-    const len = lightboxGallery.items.length;
-    const nextIdx = (lightboxGallery.index + delta + len) % len;
-    const item = lightboxGallery.items[nextIdx];
-    openArtLightbox(item.src, item.caption, lightboxGallery.items, nextIdx);
-  }
-
-  function closeArtLightbox() {
-    lightboxGallery = { items: null, index: 0 };
+  function closeLightbox() {
     document.getElementById("art-lightbox").classList.add("hidden");
   }
 
-  function renderEvidenceGalleryHtml(images, compact = false) {
-    if (!images || !images.length) return "";
-    const single = images.length === 1 ? "single-plate" : "";
-    return `<div class="evidence-gallery ${single}">
-      ${images
-        .map((img) => {
-          const plateCls = img.tallStrip
-            ? "tall-strip-plate"
-            : img.fit === "contain"
-            ? "contain-doc-plate"
-            : "";
-          const zoomLabel = img.tallStrip
-            ? "📹 Scroll Strip or Click to Enlarge"
-            : img.fit === "contain"
-            ? "📄 Inspect Document"
-            : "🔍 Inspect Painting";
-          return `<div class="evidence-plate ${plateCls}">
-            <div class="evidence-plate-imgwrap" data-zoom-src="${escapeHtml(img.src)}" data-zoom-cap="${escapeHtml(img.caption || "")}">
-              <img src="${escapeHtml(img.src)}" alt="${escapeHtml(img.caption || "")}" loading="lazy" />
-              ${compact ? "" : `<span class="art-zoom-pill">${zoomLabel}</span>`}
-            </div>
-            ${img.caption ? `<div class="evidence-plate-cap">${escapeHtml(img.caption)}</div>` : ""}
-          </div>`;
-        })
-        .join("")}
-    </div>`;
-  }
-
-  // ================= PAGE 1 (COVER), PAGE 2 (SETUP) & PROLOGUE =================
-  function formatMusicLabel() {
-    return window.RoseAudio.isEnabled() ? "🔊 Music: ON" : "🔇 Music: OFF";
-  }
-
-  function renderCover() {
-    document.body.dataset.view = state.view;
-    document.getElementById("cover-audio-btn").textContent = formatMusicLabel();
-
-    const saved = loadSavedState();
-    const resumeBtn = document.getElementById("btn-cover-resume");
-    if (saved && saved.started) {
-      resumeBtn.classList.remove("hidden");
-      document.getElementById("lbl-cover-resume").textContent =
-        `Resume Saved Investigation (${formatClock(saved.slotsUsed)})`;
-    } else {
-      resumeBtn.classList.add("hidden");
-    }
-  }
-
-  function renderWelcome() {
-    document.body.dataset.view = state.view;
-
-    document.getElementById("welcome-audio-btn").textContent = formatMusicLabel();
-    document.getElementById("welcome-title").textContent = DATA.meta.title;
-    document.getElementById("welcome-subtitle").textContent = DATA.meta.subtitle;
-
-    const currentDiff = getDifficulty(state.difficulty);
-    document.getElementById("brief-max-pill").textContent = `🔎 Max ${currentDiff.slots} Evidence Slots`;
-    document.getElementById("brief-slots-inline").textContent = `${currentDiff.slots} evidence slots`;
-
-    const diffGrid = document.getElementById("difficulty-picker-grid");
-    diffGrid.innerHTML = DATA.difficulties
-      .map(
-        (d) => `<button class="choice-card compact-slot-card ${state.difficulty === d.id ? "selected" : ""}" data-pick-diff="${escapeHtml(d.id)}">
-          ${d.recommended ? `<div class="choice-badge">RECOMMENDED</div>` : ""}
-          <div style="display:flex;align-items:center;gap:8px">
-            <span class="choice-icon" style="font-size:1.25rem">${d.icon}</span>
-            <span class="choice-title">${escapeHtml(d.title)}</span>
-          </div>
-          <div class="compact-slot-value">${escapeHtml(d.slotsLabel)}</div>
-        </button>`
-      )
-      .join("");
-
-    document.getElementById("pick-view-laptop").classList.toggle("selected", state.view === "laptop");
-    document.getElementById("pick-view-tv").classList.toggle("selected", state.view === "tv");
-
-    const saved = loadSavedState();
-    const resumeBtn = document.getElementById("btn-resume-game");
-    if (saved && saved.started) {
-      resumeBtn.classList.remove("hidden");
-      document.getElementById("lbl-resume-btn").textContent =
-        `Resume Saved Case (${formatClock(saved.slotsUsed)} · ${saved.unlockedCards.length} clues unsealed)`;
-    } else {
-      resumeBtn.classList.add("hidden");
-    }
-  }
-
-  // ================= GRAND HALL NARRATOR VOICE ENGINE =================
-  let narratorState = {
-    playing: false,
-    audioEl: null,
-    usingSpeechSynth: false,
-    paraIndex: 0
-  };
-
-  function updateNarratorButtonUI() {
-    const iconEl = document.getElementById("narration-play-icon");
-    const lblEl = document.getElementById("narration-play-label");
-    if (!iconEl || !lblEl) return;
-    if (narratorState.playing) {
-      iconEl.textContent = "⏹";
-      lblEl.textContent = "Stop Narrator Voice";
-    } else {
-      iconEl.textContent = "▶";
-      lblEl.textContent = "Play Narrator Voice";
-    }
-  }
-
-  function stopPrologueNarration() {
-    narratorState.playing = false;
-    if (narratorState.audioEl) {
-      try {
-        narratorState.audioEl.pause();
-        narratorState.audioEl.currentTime = 0;
-      } catch (_) {}
-      narratorState.audioEl = null;
-    }
-    if (narratorState.usingSpeechSynth && window.speechSynthesis) {
-      try {
-        window.speechSynthesis.cancel();
-      } catch (_) {}
-    }
-    narratorState.usingSpeechSynth = false;
-    updateNarratorButtonUI();
-  }
-
-  function startSpeechSynthFallback() {
-    const paras = DATA.prologue.arrival || [];
-    const capEl = document.getElementById("narration-live-caption");
-    if (!window.speechSynthesis || !window.SpeechSynthesisUtterance) {
-      if (capEl) {
-        capEl.textContent = "🎙️ Narrator Audio Placeholder: Ready for Creative Lead's voice recording (prologue_narration.mp3). Click 'Show Full Text' to read.";
-      }
-      showToast("🎙️ Narrator Voice Placeholder: Ready for Creative studio recording!");
-      narratorState.playing = false;
-      updateNarratorButtonUI();
-      return;
-    }
-
-    window.speechSynthesis.cancel();
-    narratorState.playing = true;
-    narratorState.usingSpeechSynth = true;
-    narratorState.paraIndex = 0;
-    updateNarratorButtonUI();
-
-    const voices = window.speechSynthesis.getVoices ? window.speechSynthesis.getVoices() : [];
-    const preferredVoice =
-      voices.find((v) => /^en/i.test(v.lang) && /(Daniel|Arthur|Oliver|Alex|Samantha|Google UK English Male)/i.test(v.name)) ||
-      voices.find((v) => /^en/i.test(v.lang)) ||
-      null;
-
-    function speakNext(idx) {
-      if (!narratorState.playing || idx >= paras.length) {
-        narratorState.playing = false;
-        narratorState.usingSpeechSynth = false;
-        updateNarratorButtonUI();
-        return;
-      }
-      if (capEl) {
-        capEl.textContent = paras[idx];
-      }
-      const utt = new SpeechSynthesisUtterance(paras[idx]);
-      if (preferredVoice) utt.voice = preferredVoice;
-      utt.rate = 0.93;
-      utt.pitch = 0.92;
-      utt.onend = () => {
-        if (narratorState.playing) speakNext(idx + 1);
-      };
-      utt.onerror = () => {
-        narratorState.playing = false;
-        updateNarratorButtonUI();
-      };
-      window.speechSynthesis.speak(utt);
-    }
-
-    speakNext(0);
-  }
-
-  function togglePrologueNarration() {
-    if (narratorState.playing) {
-      stopPrologueNarration();
-      return;
-    }
-
-    // First check for Creative Lead's studio recording: assets/04_Audio/prologue_narration.mp3
-    const studioSrc = "assets/04_Audio/prologue_narration.mp3";
-    try {
-      const audio = new Audio(studioSrc);
-      let handled = false;
-      audio.addEventListener("canplaythrough", () => {
-        if (handled) return;
-        handled = true;
-        narratorState.playing = true;
-        narratorState.audioEl = audio;
-        updateNarratorButtonUI();
-        const capEl = document.getElementById("narration-live-caption");
-        if (capEl) capEl.textContent = "🎙️ Playing Narrator Recording: 12:30 AM Arrival at the Grand Hall...";
-        audio.play().catch(() => startSpeechSynthFallback());
-      });
-      audio.addEventListener("ended", () => {
-        stopPrologueNarration();
-      });
-      audio.addEventListener("error", () => {
-        if (handled) return;
-        handled = true;
-        startSpeechSynthFallback();
-      });
-      audio.load();
-    } catch (_) {
-      startSpeechSynthFallback();
-    }
-  }
-
-  function getUnmaskSequence() {
-    return [...DATA.characters].sort((a, b) => (a.unmaskOrder || 99) - (b.unmaskOrder || 99));
-  }
-
-  function renderPrologue() {
-    const p = DATA.prologue;
-    const stage = state.prologueStage || 1;
-    const musicLabel = formatMusicLabel();
-
-    [
-      "prologue-audio-btn-1",
-      "prologue-audio-btn-2",
-      "prologue-audio-btn-4",
-      "prologue-audio-btn-5"
-    ].forEach((id) => {
-      const btn = document.getElementById(id);
-      if (btn) btn.textContent = musicLabel;
-    });
-
-    [1, 2, 4, 5].forEach((n) => {
-      const el = document.getElementById(`prologue-stage-${n}`);
-      if (el) el.classList.toggle("hidden", stage !== n);
-    });
-
-    if (stage !== 4 && narratorState.playing) {
-      stopPrologueNarration();
-    }
-
-    // STAGE 1: Rose Gate
-    const gateImg = document.getElementById("gate-pure-img");
-    if (gateImg) {
-      gateImg.src = p.gateScene.src;
-      gateImg.alt = p.gateScene.caption;
-    }
-
-    // STAGE 2: The Unsigned Invitation + Full Uncropped Thorn Letter Painting
-    document.getElementById("prologue-letter-box").innerHTML = p.letter
-      .map((para) => `<p>${escapeHtml(para)}</p>`)
-      .join("");
-
-    const env = p.envelopeRelic;
-    document.getElementById("prologue-envelope-box").innerHTML = `
-      <div class="letter-full-art-frame">
-        <img src="${escapeHtml(env.src)}" alt="Unsigned invitation pressed with a rose thorn" />
-      </div>
-    `;
-
-    // STAGE 4: Grand Hall (6 Cloaked Guests + Scene Switcher + Narrator Voice & Creative Note)
-    const hallScenes = p.hallScenes || [
-      { id: "six_masks", label: "🎭 Six Masked Guests", src: p.hallGuestsScene.src, caption: p.hallGuestsScene.caption }
-    ];
-    const activeHall = hallScenes.find((s) => s.id === state.hallSceneId) || hallScenes[0];
-    const hallImgEl = document.getElementById("grand-hall-guests-img");
-    if (hallImgEl && activeHall) {
-      hallImgEl.src = activeHall.src;
-      hallImgEl.setAttribute("data-zoom-src", activeHall.src);
-      hallImgEl.setAttribute("data-zoom-cap", activeHall.caption);
-    }
-    const hallThumbsEl = document.getElementById("grand-hall-thumbs-bar");
-    if (hallThumbsEl) {
-      hallThumbsEl.innerHTML = hallScenes
-        .map(
-          (sc) => `<button type="button" class="hall-scene-chip ${sc.id === activeHall.id ? "active" : ""}" data-pick-hall-scene="${escapeHtml(sc.id)}">
-            ${escapeHtml(sc.label)}
-          </button>`
-        )
-        .join("");
-    }
-    document.getElementById("narration-transcript-drawer").innerHTML = p.arrival
-      .map((para) => `<p>${escapeHtml(para)}</p>`).join("");
-    updateNarratorButtonUI();
-
-    // STAGE 5: One-by-One Interactive Guest Unmasking & Dossier Discovery
-    if (stage === 5) {
-      renderUnmaskStage();
-    } else {
-      clearUnmaskTimers();
-    }
-  }
-
-  function renderUnmaskDotsHtml(seq, activeIdx) {
-    if (!Array.isArray(state.revealedMasks)) state.revealedMasks = [];
-    const allEveryoneRevealed = seq.every(
-      (person) => !person.maskedPortrait || state.revealedMasks.includes(person.id)
-    );
-    return seq
-      .map((person, i) => {
-        const done = !person.maskedPortrait || state.revealedMasks.includes(person.id);
-        const label = done ? person.name.split(" ")[0] : `Figure ${i + 1}`;
-        return `<button type="button" class="unmask-dot-btn ${i === activeIdx ? "active" : ""} ${
-          done ? "revealed" : ""
-        }" ${allEveryoneRevealed ? `data-unmask-jump="${i}"` : "disabled"} title="${
-          allEveryoneRevealed
-            ? `View ${person.name}`
-            : "Reveal all characters first to jump freely between tabs"
-        }">
-          ${done ? "✓ " : ""}${escapeHtml(label)}
-        </button>`;
-      })
-      .join("");
-  }
-
-  function renderUnmaskStage() {
-    clearUnmaskTimers();
-    const seq = getUnmaskSequence();
-    const idx = Math.max(0, Math.min(state.unmaskIndex || 0, seq.length - 1));
-    state.unmaskIndex = idx;
-    const ch = seq[idx];
-    if (!Array.isArray(state.revealedMasks)) state.revealedMasks = [];
-    if (!Array.isArray(state.completedDossiers)) state.completedDossiers = [];
-
-    // Housekeeper wears no mask per story rules, so she starts unmasked automatically
-    const hasMaskLayer = Boolean(ch.maskedPortrait);
-    const isRevealed = !hasMaskLayer || state.revealedMasks.includes(ch.id);
-    const isCompleted = state.completedDossiers.includes(ch.id);
-    const isLast = idx === seq.length - 1;
-    const readyLabel = isLast ? "Begin Manor Investigation (12:30 AM) →" : "Next Person →";
-
-    document.getElementById("unmask-counter-label").textContent =
-      `CHARACTER DISCOVERY · ${idx + 1} OF ${seq.length}`;
-
-    document.getElementById("unmask-dots-bar").innerHTML = renderUnmaskDotsHtml(seq, idx);
-
-    const roseColor = ch.color === "#8c96a6" ? "#cbd5e1" : ch.color;
-
-    document.getElementById("unmask-showcase-card").innerHTML = `
-      <div class="unmask-card-col">
-        <div class="unmask-portrait-stack">
-          <div class="unmask-base-face">
-            <img src="${escapeHtml(ch.portrait)}" alt="${escapeHtml(ch.name)}" />
-          </div>
-          ${
-            hasMaskLayer
-              ? `<div class="unmask-top-mask-card ${isRevealed ? "dissolved" : ""}" id="active-mask-overlay">
-                  <img src="${escapeHtml(ch.maskedPortrait)}" alt="Masked Figure" />
-                </div>`
-              : ""
-          }
-        </div>
-      </div>
-
-      <div class="unmask-info-col ${isRevealed ? "" : "veiled"}" id="active-unmask-info">
-        <div>
-          <h2 class="dossier-person-name">${escapeHtml(ch.name)}</h2>
-          <div class="dossier-rose-code" style="color:${roseColor}">${escapeHtml(ch.codename.toUpperCase())}</div>
-          <div class="dossier-stats-line">${escapeHtml(ch.meta)}</div>
-        </div>
-
-        <div class="mask-emblem-row">
-          ${
-            ch.maskIcon
-              ? `<img class="mask-emblem-thumb" style="cursor:default;transform:none" src="${escapeHtml(ch.maskIcon)}" alt="${escapeHtml(ch.maskLabel)}" />`
-              : ""
-          }
-          <span style="font-size:0.82rem;color:var(--gold-soft)">Mask: ${escapeHtml(ch.maskLabel)}</span>
-        </div>
-
-        <div class="dossier-field-block">
-          <div class="dossier-subject-label">Short Bio</div>
-          <div class="dossier-field-text">${escapeHtml(ch.bio)}</div>
-        </div>
-
-        <div class="dossier-field-block">
-          <div class="dossier-subject-label">Relationship with the Victim</div>
-          <div class="dossier-field-text">${escapeHtml(ch.victimRelation || "")}</div>
-        </div>
-
-        <div class="dossier-field-block">
-          <div class="dossier-subject-label">Connections in the Manor</div>
-          <div class="dossier-field-text">${escapeHtml(ch.otherRelations || "")}</div>
-        </div>
-
-        <div class="detective-paper-note">
-          <div class="detective-paper-label">Detective's Field Note</div>
-          <div class="detective-paper-handwriting">${escapeHtml(ch.detectiveNote || "")}</div>
-        </div>
-      </div>
-    `;
-
-    const prevBtn = document.getElementById("btn-unmask-prev");
-    const nextBtn = document.getElementById("btn-unmask-next");
-    if (prevBtn) {
-      prevBtn.disabled = false;
-      prevBtn.textContent = idx === 0 ? "← Back to Grand Hall" : "← Previous Person";
-    }
-
-    if (!nextBtn) return;
-
-    if (isCompleted) {
-      nextBtn.disabled = false;
-      nextBtn.textContent = readyLabel;
-      return;
-    }
-
-    // Automatic Sequence:
-    // 1) If masked & unrevealed -> hold mask for 5 seconds, then auto-reveal face & dossier
-    // 2) Give 20 seconds to read dossier before unlocking Next Person ->
-    let phase = isRevealed ? "read" : "mask";
-    let secsLeft = phase === "mask" ? 5 : 20;
-
-    function updateCountdownBtn() {
-      const btn = document.getElementById("btn-unmask-next");
-      if (!btn) return;
-      if (phase === "mask") {
-        btn.disabled = true;
-        btn.textContent = `Revealing Face in ${secsLeft}s...`;
-      } else if (secsLeft > 0) {
-        btn.disabled = true;
-        btn.textContent = isLast
-          ? `Begin Investigation in ${secsLeft}s...`
-          : `Next Person in ${secsLeft}s...`;
-      } else {
-        btn.disabled = false;
-        btn.textContent = readyLabel;
-      }
-    }
-
-    updateCountdownBtn();
-
-    unmaskTimerId = setInterval(() => {
-      if (!state.inPrologue || state.prologueStage !== 5) {
-        clearUnmaskTimers();
-        return;
-      }
-      secsLeft -= 1;
-      if (phase === "mask" && secsLeft <= 0) {
-        triggerActiveMaskReveal(ch.id);
-        phase = "read";
-        secsLeft = 20;
-        updateCountdownBtn();
-        return;
-      }
-      if (phase === "read" && secsLeft <= 0) {
-        clearUnmaskTimers();
-        if (!Array.isArray(state.completedDossiers)) state.completedDossiers = [];
-        if (!state.completedDossiers.includes(ch.id)) {
-          state.completedDossiers.push(ch.id);
-        }
-        saveState(true);
-        document.getElementById("unmask-dots-bar").innerHTML = renderUnmaskDotsHtml(seq, idx);
-        updateCountdownBtn();
-        return;
-      }
-      updateCountdownBtn();
-    }, 1000);
-  }
-
-  function triggerActiveMaskReveal(charId) {
-    if (!Array.isArray(state.revealedMasks)) state.revealedMasks = [];
-    if (!state.revealedMasks.includes(charId)) {
-      state.revealedMasks.push(charId);
-      saveState(true);
-      window.RoseAudio.playClueUnlock();
-    }
-
-    const overlay = document.getElementById("active-mask-overlay");
-    const infoCol = document.getElementById("active-unmask-info");
-    if (overlay) overlay.classList.add("dissolved");
-    if (infoCol) infoCol.classList.remove("veiled");
-
-    const seq = getUnmaskSequence();
-    const dotsEl = document.getElementById("unmask-dots-bar");
-    if (dotsEl) {
-      dotsEl.innerHTML = renderUnmaskDotsHtml(seq, state.unmaskIndex || 0);
-    }
-  }
-
-  // ================= MAIN RENDER ORCHESTRATOR =================
-  function renderAll() {
-    document.body.dataset.view = state.view;
-
-    const coverEl = document.getElementById("cover-screen");
-    const welcomeEl = document.getElementById("welcome-screen");
-    const prologueEl = document.getElementById("prologue-screen");
-    const topBar = document.getElementById("top-bar");
-    const shell = document.getElementById("app-shell");
-
-    if (!state.started) {
-      clearUnmaskTimers();
-      prologueEl.classList.add("hidden");
-      topBar.classList.add("hidden");
-      shell.classList.add("hidden");
-      if (state.onCover !== false) {
-        coverEl.classList.remove("hidden");
-        welcomeEl.classList.add("hidden");
-        renderCover();
-      } else {
-        coverEl.classList.add("hidden");
-        welcomeEl.classList.remove("hidden");
-        renderWelcome();
-      }
-      return;
-    }
-
-    coverEl.classList.add("hidden");
-    welcomeEl.classList.add("hidden");
-
-    if (state.inPrologue) {
-      prologueEl.classList.remove("hidden");
-      topBar.classList.add("hidden");
-      shell.classList.add("hidden");
-      renderPrologue();
-      return;
-    }
-
-    clearUnmaskTimers();
-    prologueEl.classList.add("hidden");
-    topBar.classList.remove("hidden");
-    shell.classList.remove("hidden");
-
-    if (!state.activePanel) state.activePanel = "act1";
-
-    // Preserve horizontal scroll positions across re-renders (e.g. unlocking a card in modal)
-    const savedScrolls = {};
-    [
-      "manor-blocks-track",
-      "collection-blocks-track",
-      "act1-finding-horiz-track",
-      "testimonies-horiz-track",
-      "characters-horiz-track",
-      "maps-horiz-track"
-    ].forEach((tid) => {
-      const el = document.getElementById(tid);
-      if (el) savedScrolls[tid] = el.scrollLeft;
-    });
-    const savedWinY = window.scrollY;
-
-    renderTopBar();
-    renderLeftRail();
-    renderCompassBanner();
-    renderAct1Panel();
-    renderManorPanel();
-    renderTimelinePanel();
-    renderDeductionPanel();
-    renderVerdictPanel();
-    renderCollectionPanel();
-    renderCharactersPanel();
-    renderMapsPanel();
-    renderStageActionDock();
-
-    document.querySelectorAll(".tab-panel").forEach((panel) => {
-      panel.classList.toggle("active", panel.id === `panel-${state.activePanel}`);
-    });
-
-    Object.entries(savedScrolls).forEach(([tid, left]) => {
-      const el = document.getElementById(tid);
-      if (el && left > 0) el.scrollLeft = left;
-    });
-    if (savedWinY > 0) window.scrollTo(0, savedWinY);
-  }
-
-  function renderTopBar() {
-    document.getElementById("header-title").textContent = DATA.meta.title;
-    const diff = getDifficulty(state.difficulty);
-
-    const modeLbl = document.getElementById("header-mode-label");
-    if (modeLbl) {
-      modeLbl.textContent = diff.title + (liveSync.roomCode ? ` · LIVE [${liveSync.roomCode}]` : "");
-    }
-
-    const remaining = Math.max(0, state.maxSlots - state.slotsUsed);
-    const clockPill = document.getElementById("clock-pill");
-    const clockTimeEl = document.getElementById("clock-time");
-    const clockSlotsEl = document.getElementById("clock-slots");
-    if (clockTimeEl) clockTimeEl.textContent = formatClock(state.slotsUsed);
-    if (clockSlotsEl) {
-      clockSlotsEl.textContent = state.indictmentSubmitted
-        ? "Case Closed"
-        : isInvestigationClosed()
-        ? `${getEndClock()} · Slots Locked`
-        : `${remaining} slot${remaining === 1 ? "" : "s"} left`;
-    }
-    if (clockPill) {
-      clockPill.classList.toggle("warning", !isInvestigationClosed() && remaining <= 3 && remaining > 0);
-      clockPill.classList.toggle("overtime", isInvestigationClosed() && !state.indictmentSubmitted);
-    }
-
-    const activeTop = getActiveTopStage();
-    const topStages = [
-      { id: "act1", elId: "top-btn-act1", unlocked: true, label: "Act 1" },
-      { id: "act2", elId: "top-btn-act2", unlocked: Boolean(state.act1Completed), label: "Act 2" },
-      { id: "act4", elId: "top-btn-act4", unlocked: Boolean(state.act2Completed), label: "Act 3" },
-      { id: "verdict", elId: "top-btn-verdict", unlocked: Boolean(state.indictmentSubmitted), label: "The Full Story" }
-    ];
-
-    topStages.forEach((st) => {
-      const btn = document.getElementById(st.elId);
-      if (!btn) return;
-      btn.disabled = !st.unlocked;
-      btn.classList.toggle("active", activeTop === st.id);
-      btn.innerHTML = `<span>${st.unlocked ? st.label : "🔒 " + st.label}</span>`;
-    });
-  }
-
-  function renderLeftRail() {
-    const filledSlots = Array.isArray(state.slotHistory) ? state.slotHistory.length : state.slotsUsed;
-
-    document.getElementById("rail-reference-nav").innerHTML = `
-      <button class="rail-nav-btn ${state.activePanel === "collection" ? "active" : ""}" data-open-panel="collection">
-        <span>Evidence Collection</span>
-        <span class="tab-badge">${filledSlots}/${state.maxSlots}</span>
-      </button>
-      <button class="rail-nav-btn ${state.activePanel === "characters" ? "active" : ""}" data-open-panel="characters">
-        <span>Characters</span>
-      </button>
-      <button class="rail-nav-btn ${state.activePanel === "maps" ? "active" : ""}" data-open-panel="maps">
-        <span>Manor Maps</span>
-      </button>
-      <button class="rail-nav-btn ${state.activePanel === "timeline" ? "active" : ""}" data-open-panel="timeline">
-        <span>Deduction Notes</span>
-      </button>
-    `;
-
-    // Progressive page-by-page Act tree
-    const act1Pages = [
-      { step: 0, title: "Entering the Manor" },
-      { step: 1, title: cleanPublicTitle(DATA.publicCards[0].title) },
-      { step: 2, title: cleanPublicTitle(DATA.publicCards[1].title) },
-      { step: 3, title: cleanPublicTitle(DATA.publicCards[2].title) },
-      { step: 4, title: cleanPublicTitle(DATA.publicCards[3].title) },
-      { step: 5, title: cleanPublicTitle(DATA.publicCards[4].title) },
-      { step: 6, title: "Initial Testimonies" }
-    ];
-    const maxStep = state.act1Completed ? 6 : state.act1MaxStep || 0;
-    const unlockedAct1Pages = act1Pages.filter((p) => p.step <= maxStep);
-
-    const act1SubHtml = `
-      <div class="rail-subpage-list">
-        ${unlockedAct1Pages
-          .map(
-            (p) => `<button class="rail-subpage-btn ${
-              state.activePanel === "act1" && (state.act1Step || 0) === p.step ? "active" : ""
-            }" data-act1-jump="${p.step}">
-              ${escapeHtml(p.title)}
-            </button>`
-          )
-          .join("")}
-      </div>
-    `;
-
-    const act2Unlocked = Boolean(state.act1Completed);
-    const maxAct2Step = state.act2Completed ? 1 : state.act2MaxStep || 0;
-    const act2SubHtml = act2Unlocked
-      ? `<div class="rail-subpage-list">
-          <button class="rail-subpage-btn ${state.activePanel === "manor" && (state.act2Step || 0) === 0 ? "active" : ""}" data-act2-jump="0">
-            Act 2 Intro
-          </button>
-          ${
-            maxAct2Step >= 1
-              ? `<button class="rail-subpage-btn ${state.activePanel === "manor" && state.act2Step === 1 ? "active" : ""}" data-act2-jump="1">
-                  Search Manor Grounds
-                </button>`
-              : ""
-          }
-        </div>`
-      : "";
-
-    const act4Unlocked = Boolean(state.act2Completed);
-    const act4SubHtml = act4Unlocked
-      ? `<div class="rail-subpage-list">
-          <button class="rail-subpage-btn ${state.activePanel === "deduction" ? "active" : ""}" data-open-panel="deduction">
-            Submit Final Verdict
-          </button>
-        </div>`
-      : "";
-
-    const verdictUnlocked = Boolean(state.indictmentSubmitted);
-    const verdictSubHtml = verdictUnlocked
-      ? `<div class="rail-subpage-list">
-          <button class="rail-subpage-btn ${state.activePanel === "verdict" ? "active" : ""}" data-open-panel="verdict">
-            Full Story Unraveled
-          </button>
-        </div>`
-      : "";
-
-    const activeTop = getActiveTopStage();
-    if (!Array.isArray(state.collapsedActs)) state.collapsedActs = [];
-    const isCollapsed = (id) => state.collapsedActs.includes(id);
-
-    document.getElementById("rail-act-tree").innerHTML = `
-      <div>
-        <div class="rail-act-row">
-          <button class="rail-nav-btn rail-act-labeled-btn ${activeTop === "act1" ? "active" : ""}" data-toggle-act-collapse="act1">
-            <span class="rail-act-main">Act 1</span>
-            <span class="rail-act-note">Entering the Manor</span>
-          </button>
-          <button type="button" class="rail-collapse-btn" data-toggle-act-collapse="act1" title="${isCollapsed("act1") ? "Expand Act 1" : "Collapse Act 1"}">
-            ${isCollapsed("act1") ? "▸" : "▾"}
-          </button>
-        </div>
-        ${isCollapsed("act1") ? "" : act1SubHtml}
-      </div>
-
-      <div>
-        <div class="rail-act-row">
-          <button class="rail-nav-btn rail-act-labeled-btn ${activeTop === "act2" ? "active" : ""}" data-toggle-act-collapse="act2" ${act2Unlocked ? "" : "disabled"}>
-            <span class="rail-act-main">Act 2</span>
-            <span class="rail-act-note">Manor Search</span>
-          </button>
-          ${
-            act2Unlocked
-              ? `<button type="button" class="rail-collapse-btn" data-toggle-act-collapse="act2" title="${isCollapsed("act2") ? "Expand Act 2" : "Collapse Act 2"}">
-                  ${isCollapsed("act2") ? "▸" : "▾"}
-                </button>`
-              : ""
-          }
-        </div>
-        ${isCollapsed("act2") ? "" : act2SubHtml}
-      </div>
-
-      <div>
-        <div class="rail-act-row">
-          <button class="rail-nav-btn rail-act-labeled-btn ${activeTop === "act4" ? "active" : ""}" data-toggle-act-collapse="act4" ${act4Unlocked ? "" : "disabled"}>
-            <span class="rail-act-main">Act 3</span>
-            <span class="rail-act-note">Final Verdict</span>
-          </button>
-          ${
-            act4Unlocked
-              ? `<button type="button" class="rail-collapse-btn" data-toggle-act-collapse="act4" title="${isCollapsed("act4") ? "Expand Act 3" : "Collapse Act 3"}">
-                  ${isCollapsed("act4") ? "▸" : "▾"}
-                </button>`
-              : ""
-          }
-        </div>
-        ${isCollapsed("act4") ? "" : act4SubHtml}
-      </div>
-
-      <div>
-        <div class="rail-act-row">
-          <button class="rail-nav-btn rail-act-labeled-btn ${activeTop === "verdict" ? "active" : ""}" data-toggle-act-collapse="verdict" ${verdictUnlocked ? "" : "disabled"}>
-            <span class="rail-act-main">The Full Story</span>
-          </button>
-          ${
-            verdictUnlocked
-              ? `<button type="button" class="rail-collapse-btn" data-toggle-act-collapse="verdict" title="${isCollapsed("verdict") ? "Expand The Full Story" : "Collapse The Full Story"}">
-                  ${isCollapsed("verdict") ? "▸" : "▾"}
-                </button>`
-              : ""
-          }
-        </div>
-        ${isCollapsed("verdict") ? "" : verdictSubHtml}
-      </div>
-    `;
-
-    const diff = getDifficulty(state.difficulty);
-    const hintBtn = document.getElementById("btn-open-hints");
-    if (!diff.allowHints) {
-      document.getElementById("hint-count-pill").textContent = "Sealed";
-      hintBtn.title = "Hint Cards are disabled in Hardboiled Mode";
-    } else {
-      document.getElementById("hint-count-pill").textContent = `${state.unlockedHints.length}/${MAX_HINTS}`;
-      hintBtn.title = `Open Official Hint Cards (Max ${MAX_HINTS} allowed · -1 pt each)`;
-    }
-  }
-
-  function renderCompassBanner() {
-    const el = document.getElementById("compass-banner");
-    if (!el) return;
-    // Keep pages distraction-free
-    el.classList.add("hidden");
-  }
-
-  // ================= STICKY BOTTOM ACTION DOCK =================
-  function renderStageActionDock() {
-    const dock = document.getElementById("stage-action-dock");
-    if (!dock) return;
-
-    const panel = state.activePanel || "act1";
-
-    if (panel === "act1") {
-      const step = Math.max(0, Math.min(6, state.act1Step || 0));
-      if (step === 0) {
-        dock.classList.remove("hidden");
-        dock.innerHTML = `
-          <div class="stage-dock-left">
-            <span class="stage-dock-meta">ACT 1 · ENTERING THE MANOR</span>
-          </div>
-          <div class="stage-dock-right">
-            <button class="primary-cta" data-act1-goto="1" type="button">
-              <span>Begin Initial Site Inspection</span> →
-            </button>
-          </div>
-        `;
-        return;
-      }
-
-      if (step >= 1 && step <= 5) {
-        const prevLabel = step === 1 ? "Act 1 Intro" : cleanPublicTitle(DATA.publicCards[step - 2].title);
-        const nextLabel =
-          step < 5 ? cleanPublicTitle(DATA.publicCards[step].title) : "Initial Testimonies";
-        dock.classList.remove("hidden");
-        dock.innerHTML = `
-          <div class="stage-dock-left">
-            <button class="secondary-cta" data-act1-goto="${step - 1}" type="button">
-              ← ${escapeHtml(prevLabel)}
-            </button>
-          </div>
-          <div class="stage-dock-right">
-            <span class="stage-dock-meta">Step ${step} of 6</span>
-            <button class="primary-cta" data-act1-goto="${step + 1}" type="button">
-              ${escapeHtml(nextLabel)} →
-            </button>
-          </div>
-        `;
-        return;
-      }
-
-      // Step 6: Initial Testimonies
-      dock.classList.remove("hidden");
-      dock.innerHTML = `
-        <div class="stage-dock-left">
-          <button class="secondary-cta" data-act1-goto="5" type="button">
-            ← ${escapeHtml(cleanPublicTitle(DATA.publicCards[4].title))}
-          </button>
-        </div>
-        <div class="stage-dock-right">
-          <span class="stage-dock-meta">Step 6 of 6</span>
-          <button class="primary-cta" id="btn-complete-act1" type="button">
-            ${state.act1Completed ? "Go to Act 2 →" : "Complete Act 1 & Begin Act 2 →"}
-          </button>
-        </div>
-      `;
-      return;
-    }
-
-    if (panel === "manor") {
-      if ((state.act2Step || 0) === 0) {
-        dock.classList.remove("hidden");
-        dock.innerHTML = `
-          <div class="stage-dock-left">
-            <span class="stage-dock-meta">ACT 2 · ${state.maxSlots} EVIDENCE SLOTS</span>
-          </div>
-          <div class="stage-dock-right">
-            <button class="primary-cta" data-act2-goto="1" type="button">
-              <span>Begin Manor Search</span> →
-            </button>
-          </div>
-        `;
-        return;
-      }
-
-      const locked = isInvestigationClosed();
-      const remaining = Math.max(0, state.maxSlots - state.slotsUsed);
-      dock.classList.remove("hidden");
-      dock.innerHTML = `
-        <div class="stage-dock-left">
-          <span class="stage-dock-meta">
-            ${locked ? "Evidence Slots Locked" : `${remaining} Slot${remaining === 1 ? "" : "s"} Left`}
-          </span>
-        </div>
-        <div class="stage-dock-right">
-          <button class="primary-cta" id="btn-complete-act2" type="button">
-            ${state.act2Completed ? "Proceed to Act 3 →" : "Complete Act 2 & Unlock Act 3 →"}
-          </button>
-        </div>
-      `;
-      return;
-    }
-
-    if (panel === "deduction" && (state.act4Step || 0) === 0 && !state.indictmentSubmitted) {
-      dock.classList.remove("hidden");
-      dock.innerHTML = `
-        <div class="stage-dock-left">
-          <span class="stage-dock-meta">ACT 3 · 4 QUESTIONS · 13 PTS MAX</span>
-        </div>
-        <div class="stage-dock-right">
-          <button class="primary-cta" data-act4-goto="1" type="button">
-            <span>Open Verdict Letter</span> →
-          </button>
-        </div>
-      `;
-      return;
-    }
-
-    dock.classList.add("hidden");
-    dock.innerHTML = "";
-  }
-
-  // ================= ACT 1: INTRO & SEQUENTIAL SCROLL-DOWN INITIAL FINDINGS =================
-  function renderAct1Panel() {
-    const container = document.getElementById("panel-act1");
-    if (!container) return;
-
-    const step = Math.max(0, Math.min(6, state.act1Step || 0));
-
-    // Step 0: Act 1 Intro Page (CTA pinned in bottom action dock)
-    if (step === 0) {
-      container.innerHTML = `
-        <div class="act1-intro-stage act-intro-compact">
-          <div class="act1-intro-kicker">ACT 1</div>
-          <div class="act-intro-header-row">
-            <h2 class="act1-intro-title">Entering the Manor</h2>
-          </div>
-          <p class="act1-intro-lead">
-            The masks have been lowered in the Grand Hall, and the collapsed mountain road blocks county police until 7:30 AM.
-            Begin with your initial site inspection of the crime scene, security logs, evening schedule, masquerade rules, and opening statements.
-          </p>
-          <div class="act1-intro-art">
-            <img src="assets/07_Story/Opening/N03_Unmasking.jpg" alt="The six guests lowering their masks inside the Grand Hall" />
-          </div>
-        </div>
-      `;
-      return;
-    }
-
-    // Steps 1 to 5: Horizontal Left-Right Scroll Initial Findings
-    if (step >= 1 && step <= 5) {
-      const card = DATA.publicCards[step - 1];
-      const cleanTitle = cleanPublicTitle(card.title);
-      const prevLabel = step === 1 ? "Act 1 Intro" : cleanPublicTitle(DATA.publicCards[step - 2].title);
-      const nextLabel =
-        step < 5 ? cleanPublicTitle(DATA.publicCards[step].title) : "Initial Testimonies";
-
-      const horizCards = [];
-
-      (card.images || []).forEach((img) => {
-        const isFillBox = Boolean(img.fillBox);
-        const isFillCrop = Boolean(img.fillCrop);
-        const isFootageEnlarge = card.id === "P3" && Boolean(img.tallStrip);
-        const isContain = !isFillBox && !isFillCrop && !isFootageEnlarge && img.fit === "contain";
-        const cropStyle = img.cropPos ? `style="object-position:${escapeHtml(img.cropPos)}"` : "";
-
-        if (isFillBox) {
-          // Preliminary Forensics: fill entire card box, cropped cleanly so all text is visible
-          horizCards.push(`
-            <div class="finding-horiz-card finding-fullbox-card">
-              <div class="finding-horiz-media finding-fullbox-media"
-                   data-zoom-src="${escapeHtml(img.src)}"
-                   data-zoom-cap="${escapeHtml(cleanTitle)}"
-                   style="cursor:zoom-in">
-                <img src="${escapeHtml(img.src)}" alt="${escapeHtml(cleanTitle)}" ${cropStyle} />
-                <button class="finding-enlarge-icon-btn" type="button" title="Enlarge Full Document"
-                  data-zoom-src="${escapeHtml(img.src)}" data-zoom-cap="${escapeHtml(cleanTitle)}">⛶</button>
-              </div>
-            </div>
-          `);
-        } else if (isFootageEnlarge) {
-          // Greenhouse CCTV Strip: full-width scrollable preview filling the card + Enlarge button
-          horizCards.push(`
-            <div class="finding-horiz-card finding-footage-card">
-              <div class="finding-footage-scrollwrap">
-                <img src="${escapeHtml(img.src)}" alt="CAM-05 Greenhouse Entrance Security Footage" />
-              </div>
-              <button class="finding-enlarge-icon-btn finding-enlarge-pill-btn" type="button"
-                data-zoom-src="${escapeHtml(img.src)}" data-zoom-cap="CAM-05 Greenhouse Entrance Security Footage">
-                ⛶ Enlarge Full Screen
-              </button>
-            </div>
-          `);
-        } else {
-          horizCards.push(`
-            <div class="finding-horiz-card">
-              <div class="finding-horiz-media ${isContain ? "contain-media" : ""} ${isFillCrop ? "fill-crop-media" : ""}">
-                <img src="${escapeHtml(img.src)}" alt="${escapeHtml(img.caption || cleanTitle)}" ${cropStyle} />
-                ${
-                  img.enlargeIcon
-                    ? `<button class="finding-enlarge-icon-btn" type="button" title="Enlarge"
-                        data-zoom-src="${escapeHtml(img.src)}" data-zoom-cap="${escapeHtml(cleanTitle)}">⛶</button>`
-                    : ""
-                }
-              </div>
-              ${
-                img.caption || img.inlineQuote
-                  ? `<div class="finding-horiz-body">
-                      ${img.caption ? `<p>${escapeHtml(img.caption)}</p>` : ""}
-                      ${img.inlineQuote ? `<div class="finding-inline-quote">${escapeHtml(img.inlineQuote)}</div>` : ""}
-                    </div>`
-                  : ""
-              }
-            </div>
-          `);
-        }
-
-        // For P3 Greenhouse Entrance: place Time & What the Footage Captures as a dedicated 3rd box!
-        if (img.inlineTable) {
-          const headers = img.inlineTable.headers.map((h) => `<th>${escapeHtml(h)}</th>`).join("");
-          const rows = img.inlineTable.rows
-            .map((r) => `<tr><td>${escapeHtml(r.time)}</td><td>${escapeHtml(r.text)}</td></tr>`)
-            .join("");
-          horizCards.push(`
-            <div class="finding-horiz-card">
-              <div class="finding-horiz-body finding-horiz-text-card">
-                <h3 style="font-family:var(--font-serif);color:var(--gold-soft);font-size:1.18rem;margin-bottom:8px">Greenhouse Entrance Log (CAM-05)</h3>
-                <table class="evidence-table" style="margin:0">
-                  <thead><tr>${headers}</tr></thead>
-                  <tbody>${rows}</tbody>
-                </table>
-                ${img.inlineNote ? `<div class="finding-inline-note" style="margin-top:12px;font-size:0.98rem">${escapeHtml(img.inlineNote)}</div>` : ""}
-              </div>
-            </div>
-          `);
-        }
-      });
-
-      if (card.announcementBox) {
-        horizCards.push(`
-          <div class="finding-horiz-card">
-            <div class="finding-horiz-body finding-horiz-text-card">
-              <h3 class="midnight-return-heading" style="font-size:1.25rem;margin-bottom:8px">${escapeHtml(card.announcementBox.title)}</h3>
-              ${(card.announcementBox.paragraphs || []).map((p) => `<p style="font-family:var(--font-serif);margin-bottom:8px">${escapeHtml(p)}</p>`).join("")}
-            </div>
-          </div>
-        `);
-      }
-
-      if (card.table) {
-        const headers = card.table.headers.map((h) => `<th>${escapeHtml(h)}</th>`).join("");
-        const rows = card.table.rows
-          .map((r) => `<tr><td>${escapeHtml(r.time)}</td><td>${escapeHtml(r.text)}</td></tr>`)
-          .join("");
-        horizCards.push(`
-          <div class="finding-horiz-card" style="flex:0 0 min(640px, 90vw)">
-            <div class="finding-horiz-body finding-horiz-text-card">
-              <h3 style="font-family:var(--font-serif);color:var(--gold-soft);font-size:1.18rem;margin-bottom:8px">Evening Schedule</h3>
-              <table class="evidence-table" style="margin:0">
-                <thead><tr>${headers}</tr></thead>
-                <tbody>${rows}</tbody>
-              </table>
-            </div>
-          </div>
-        `);
-      }
-
-      container.innerHTML = `
-        <div class="act1-finding-page" style="max-width:1280px">
-          <div class="fixed-stage-header">
-            <div class="section-kicker">INITIAL SITE INSPECTION · STEP ${step} OF 6</div>
-            <div class="stage-title-row">
-              <h2 class="act1-finding-title">${escapeHtml(cleanTitle)}</h2>
-            </div>
-            <div class="fixed-scroll-controls">
-              <button class="ctrl-btn" type="button" data-hscroll-target="act1-finding-horiz-track" data-hscroll-dir="-1">← Scroll Left</button>
-              <button class="ctrl-btn" type="button" data-hscroll-target="act1-finding-horiz-track" data-hscroll-dir="1">Scroll Right →</button>
-            </div>
-          </div>
-
-          <div class="finding-horiz-track" id="act1-finding-horiz-track">
-            ${horizCards.join("")}
-          </div>
-        </div>
-      `;
-      return;
-    }
-
-    // Step 6: Initial Testimonies (Click-to-Reveal, One Testimony Open at a Time)
-    if (!Array.isArray(state.heardTestimonies)) state.heardTestimonies = [];
-    const activeTestId = state.activeTestimonyCharId || null;
-
-    const testimoniesHtml = getUnmaskSequence()
-      .map((ch) => {
-        const roseColor = ch.color === "#8c96a6" ? "#e2e8f0" : ch.color;
-        const isOpen = activeTestId === ch.id;
-        const isHeard = state.heardTestimonies.includes(ch.id);
-
-        return `<div class="horiz-card-item ${isOpen ? "testimony-open" : ""}" style="border-top: 3px solid ${ch.color}">
-          <div class="char-face-header" style="cursor:pointer" data-toggle-testimony="${escapeHtml(ch.id)}">
-            <img src="${escapeHtml(ch.portrait)}" alt="${escapeHtml(ch.name)}" loading="lazy" />
-            <div class="suspect-portrait-gradient">
-              <div class="suspect-codename" style="color:#fffaf0">${escapeHtml(ch.name)}</div>
-              <div style="font-size:0.84rem;font-weight:800;letter-spacing:0.14em;color:${roseColor};text-transform:uppercase">${escapeHtml(ch.codename)}</div>
-              <div class="suspect-meta" style="margin-top:3px;font-size:0.86rem">${escapeHtml(ch.meta)}</div>
-            </div>
-          </div>
-
-          <button class="testimony-reveal-btn ${isOpen ? "active" : ""}" type="button" data-toggle-testimony="${escapeHtml(ch.id)}">
-            <span>${isOpen ? "Hide Statement ▴" : ch.testimony ? "🎙️ Reveal Statement ▾" : "📄 View Victim Note ▾"}</span>
-            ${isHeard && !isOpen ? `<span class="testimony-heard-pill">✓ Heard</span>` : ""}
-          </button>
-
-          ${
-            isOpen
-              ? `<div style="padding:16px 18px;flex:1">
-                  ${
-                    ch.testimony
-                      ? `<div class="testimony-quote" style="font-size:1.04rem;line-height:1.66">
-                          <div style="font-family:var(--font-sans);font-size:0.82rem;color:var(--gold-bright);margin-bottom:6px;font-weight:700">12:30 AM Opening Statement:</div>
-                          <div>${escapeHtml(ch.testimony)}</div>
-                        </div>`
-                      : `<div style="font-size:1rem;color:var(--gold-soft);font-style:italic;line-height:1.6">${escapeHtml(ch.otherRelations || "")}</div>`
-                  }
-                </div>`
-              : ""
-          }
-        </div>`;
-      })
-      .join("");
-
-    container.innerHTML = `
-      <div class="act1-finding-page" style="max-width:1280px">
-        <div class="fixed-stage-header">
-          <div class="section-kicker">INITIAL SITE INSPECTION · OPENING STATEMENTS</div>
-          <div class="stage-title-row">
-            <h2 class="act1-finding-title">12:30 AM Initial Testimonies</h2>
-          </div>
-          <div class="fixed-scroll-controls">
-            <button class="ctrl-btn" type="button" data-hscroll-target="testimonies-horiz-track" data-hscroll-dir="-1">← Scroll Left</button>
-            <button class="ctrl-btn" type="button" data-hscroll-target="testimonies-horiz-track" data-hscroll-dir="1">Scroll Right →</button>
-            <span class="act2-single-line-desc">Click any character to reveal their statement — one testimony opens at a time.</span>
-          </div>
-        </div>
-
-        <div class="horiz-cards-track" id="testimonies-horiz-track">
-          ${testimoniesHtml}
-        </div>
-      </div>
-    `;
-  }
-
-  // ================= CHARACTERS PAGE (HORIZONTAL SCROLL · FACE FIRST + DROPDOWN DETAILS) =================
-  function renderCharactersPanel() {
-    const container = document.getElementById("panel-characters");
-    if (!container) return;
-
-    if (!Array.isArray(state.expandedCharBios)) state.expandedCharBios = [];
-    const showStatements = Boolean(state.act1Completed || state.readTestimonies);
-
-    const cardsHtml = getUnmaskSequence()
-      .map((ch) => {
-        const roseColor = ch.color === "#8c96a6" ? "#e2e8f0" : ch.color;
-        const isExpanded = state.expandedCharBios.includes(ch.id);
-
-        return `<div class="horiz-card-item" style="border-top: 3px solid ${ch.color}">
-          <div class="char-face-header" style="cursor:pointer" data-toggle-char-bio="${escapeHtml(ch.id)}">
-            <img src="${escapeHtml(ch.portrait)}" alt="${escapeHtml(ch.name)}" loading="lazy" />
-            <div class="suspect-portrait-gradient">
-              <div class="suspect-codename" style="color:#fffaf0">${escapeHtml(ch.name)}</div>
-              <div style="font-size:0.78rem;font-weight:800;letter-spacing:0.14em;color:${roseColor};text-transform:uppercase">${escapeHtml(ch.codename)}</div>
-            </div>
-          </div>
-
-          <button class="char-dropdown-btn ${isExpanded ? "expanded" : ""}" type="button" data-toggle-char-bio="${escapeHtml(ch.id)}">
-            <span>${isExpanded ? "Hide Character Details" : "View Character Details"}</span>
-            <span class="char-dropdown-chevron">▾</span>
-          </button>
-
-          ${
-            isExpanded
-              ? `<div class="suspect-body">
-                  <div style="font-size:0.8rem;color:#e2d4be">${escapeHtml(ch.meta)}</div>
-                  <div style="display:flex;align-items:center;gap:7px">
-                    ${
-                      ch.maskIcon
-                        ? `<img src="${escapeHtml(ch.maskIcon)}" alt="${escapeHtml(ch.maskLabel)}"
-                                style="width:28px;height:19px;object-fit:contain;filter:drop-shadow(0 1px 4px rgba(0,0,0,0.85))" />`
-                        : ""
-                    }
-                    <span style="font-size:0.76rem;color:var(--gold-soft)">Mask: ${escapeHtml(ch.maskLabel)}</span>
-                  </div>
-
-                  <div class="suspect-bio">
-                    <div class="dossier-subject-label">Short Bio</div>
-                    <p>${escapeHtml(ch.bio)}</p>
-                    <div class="dossier-subject-label" style="margin-top:8px">Relationship with the Victim</div>
-                    <p style="color:var(--text-muted)">${escapeHtml(ch.victimRelation || "")}</p>
-                    <div class="dossier-subject-label" style="margin-top:8px">Connections in the Manor</div>
-                    <p style="color:var(--text-muted)">${escapeHtml(ch.otherRelations || "")}</p>
-                  </div>
-
-                  <div class="detective-paper-note" style="padding:11px 14px 11px 18px">
-                    <div class="detective-paper-label">Detective's Field Note</div>
-                    <div class="detective-paper-handwriting" style="font-size:0.93rem">${escapeHtml(ch.detectiveNote || "")}</div>
-                  </div>
-
-                  ${
-                    showStatements && ch.testimony
-                      ? `<div class="testimony-quote">
-                          <div style="font-family:var(--font-sans);font-size:0.73rem;color:var(--gold-bright);margin-bottom:4px;font-weight:700">12:30 AM Opening Statement:</div>
-                          <div>${escapeHtml(ch.testimony)}</div>
-                        </div>`
-                      : ""
-                  }
-                </div>`
-              : ""
-          }
-        </div>`;
-      })
-      .join("");
-
-    container.innerHTML = `
-      <div class="fixed-stage-header">
-        <div class="fixed-stage-left">
-          <div class="section-kicker">REVEALED IDENTITIES</div>
-          <h2 class="section-title">Characters at Rose Manor</h2>
-          <div class="fixed-scroll-controls">
-            <button class="ctrl-btn" type="button" data-hscroll-target="characters-horiz-track" data-hscroll-dir="-1">← Scroll Left</button>
-            <button class="ctrl-btn" type="button" data-hscroll-target="characters-horiz-track" data-hscroll-dir="1">Scroll Right →</button>
-          </div>
-        </div>
-      </div>
-      <div class="horiz-cards-track" id="characters-horiz-track">${cardsHtml}</div>
-    `;
-  }
-
-  // ================= ENLARGED UNCLICKABLE MANOR MAPS PAGE (HORIZONTAL LEFT-RIGHT SCROLL) =================
-  function renderMapsPanel() {
-    const container = document.getElementById("panel-maps");
-    if (!container) return;
-
-    const mapsHtml = (DATA.atlasMaps || [])
-      .map(
-        (m, idx) => `<div class="map-horiz-card" data-gallery-group="maps" data-gallery-index="${idx}" style="cursor:zoom-in">
-          <img src="${escapeHtml(m.src)}" alt="${escapeHtml(m.title)}" />
-          <button type="button" class="finding-enlarge-icon-btn finding-enlarge-pill-btn" data-gallery-group="maps" data-gallery-index="${idx}">
-            ⛶ Enlarge Map
-          </button>
-        </div>`
-      )
-      .join("");
-
-    container.innerHTML = `
-      <div class="fixed-stage-header">
-        <div class="fixed-stage-left">
-          <div class="section-kicker">ROSE MANOR ESTATE ATLAS</div>
-          <h2 class="section-title">Manor Maps</h2>
-          <div class="fixed-scroll-controls">
-            <button class="ctrl-btn" type="button" data-hscroll-target="maps-horiz-track" data-hscroll-dir="-1">← Scroll Left</button>
-            <button class="ctrl-btn" type="button" data-hscroll-target="maps-horiz-track" data-hscroll-dir="1">Scroll Right →</button>
-          </div>
-        </div>
-      </div>
-      <div class="maps-horiz-track" id="maps-horiz-track">
-        ${mapsHtml}
-      </div>
-    `;
-  }
-
-  // ================= EVIDENCE COLLECTION PAGE (LARGER PHOTOS + HINT-UNLOCKED MASTER TIMELINE) =================
-  function buildDynamicTimelineHtml() {
-    const events = [];
-    const readIds = state.act1Completed
-      ? Array.from(new Set([...DATA.publicCards.map((c) => c.id), ...state.readCards]))
-      : state.readCards;
-
-    state.unlockedCards.forEach((id) => {
-      if (!readIds.includes(id) && !state.indictmentSubmitted) return;
-      const c = CARD_MAP[id];
-      if (c && c.timelineEvents) {
-        c.timelineEvents.forEach((ev) => events.push(ev));
-      }
-    });
-    state.teamNotes.forEach((n) => {
-      events.push({
-        time: n.time || "NOTE",
-        actor: "note",
-        isNote: true,
-        noteId: n.id,
-        text: n.text,
-        source: "TEAM"
-      });
-    });
-
-    function timeSortKey(tStr) {
-      const m12 = /^(\d{1,2}):(\d{2})\s*([AP]M)$/i.exec((tStr || "").trim());
-      if (m12) {
-        let hh = parseInt(m12[1], 10);
-        const mm = parseInt(m12[2], 10);
-        const ampm = m12[3].toUpperCase();
-        if (ampm === "AM") {
-          if (hh === 12) hh = 0;
-        } else if (hh < 12) {
-          hh += 12;
-        }
-        if (hh < 12) hh += 24;
-        return hh * 60 + mm;
-      }
-      const m24 = /^(\d{1,2}):(\d{2})/.exec((tStr || "").trim());
-      if (!m24) return 9999;
-      let hh = parseInt(m24[1], 10);
-      const mm = parseInt(m24[2], 10);
-      if (hh < 12) hh += 24;
-      return hh * 60 + mm;
-    }
-    events.sort((a, b) => timeSortKey(a.time) - timeSortKey(b.time));
-
-    if (!events.length) {
-      return `<p style="font-size:0.88rem;color:var(--text-muted)">Read findings and uncover evidence to populate timestamped events onto your Master Timeline.</p>`;
-    }
-
-    return `<div class="timeline-track">
-      ${events
-        .map((ev) => {
-          const ch = DATA.characters.find((c) => c.id === ev.actor);
-          const srcCard = CARD_MAP[ev.source];
-          const srcLabel = srcCard ? cleanPublicTitle(srcCard.title) : "Evidence";
-          return `<div class="tl-item ${ev.conflict ? "conflict" : ""}">
-            <div class="tl-time-row">
-              <span class="tl-time">
-                ${
-                  ch
-                    ? `<img class="tl-mini-face" src="${escapeHtml(ch.portrait)}" alt="${escapeHtml(ch.name)}" style="border-color:${ch.color}" />`
-                    : `<span style="display:inline-block;width:9px;height:9px;border-radius:50%;background:var(--gold-bright)"></span>`
-                }
-                ${escapeHtml(ev.time)}
-                ${ev.conflict ? `<span style="color:#fecdd3;font-size:0.72rem;margin-left:4px;">⚠ ALIBI CONFLICT</span>` : ""}
-              </span>
-              ${
-                ev.isNote
-                  ? `<button class="tl-source-btn" data-del-note="${escapeHtml(ev.noteId)}">✕ Delete</button>`
-                  : `<button class="tl-source-btn" data-open-card="${escapeHtml(ev.source)}">${escapeHtml(srcLabel)}</button>`
-              }
-            </div>
-            <div style="font-size:0.88rem;color:var(--text-main)">${escapeHtml(ev.text)}</div>
-          </div>`;
-        })
-        .join("")}
-    </div>`;
-  }
-
-  function renderCollectionPanel() {
-    const container = document.getElementById("panel-collection");
-    if (!container) return;
-
-    const publicSlotsHtml = DATA.publicCards
-      .map((c, idx) => {
-        const isRead = state.act1Completed || state.readCards.includes(c.id);
-        const cleanTitle = cleanPublicTitle(c.title);
-        if (!isRead) {
-          return `<div class="evidence-slot-card empty-slot">
-            <div class="slot-num-tag">INITIAL FINDING 0${idx + 1}</div>
-            <div style="font-size:1.35rem;opacity:0.4">📄</div>
-            <div style="font-family:var(--font-serif);font-size:0.9rem">Not Yet Read</div>
-          </div>`;
-        }
-        const thumb = c.images && c.images[0] ? c.images[0].src : "";
-        return `<div class="evidence-slot-card filled-slot">
-          <span class="slot-num-tag" style="color:var(--emerald-soft)">INITIAL FINDING 0${idx + 1}</span>
-          <div style="cursor:pointer;display:flex;flex-direction:column;gap:8px;flex:1" data-open-card="${escapeHtml(c.id)}">
-            ${thumb ? `<div class="doc-tile-thumb"><img src="${escapeHtml(thumb)}" alt="${escapeHtml(cleanTitle)}" loading="lazy" /></div>` : ""}
-            <div class="doc-tile-title">${escapeHtml(cleanTitle)}</div>
-          </div>
-        </div>`;
-      })
-      .join("");
-
-    const testimoniesTileHtml =
-      state.act1Completed || state.readTestimonies
-        ? `<div class="evidence-slot-card filled-slot" style="cursor:pointer" data-act1-jump="6">
-            <span class="slot-num-tag" style="color:var(--emerald-soft)">OPENING STATEMENTS</span>
-            <div class="doc-tile-thumb"><img src="assets/07_Story/Opening/N03_Unmasking.jpg" alt="12:30 AM Initial Testimonies" loading="lazy" /></div>
-            <div class="doc-tile-title">12:30 AM Initial Testimonies</div>
-          </div>`
-        : `<div class="evidence-slot-card empty-slot">
-            <div class="slot-num-tag">OPENING STATEMENTS</div>
-            <div style="font-size:1.35rem;opacity:0.4">🎭</div>
-            <div style="font-family:var(--font-serif);font-size:0.9rem">Not Yet Read</div>
-          </div>`;
-
-    const history = Array.isArray(state.slotHistory) ? state.slotHistory : [];
-    const filledCount = Math.min(state.maxSlots, history.length);
-
-    let evidenceSlotsHtml = "";
-    for (let i = 0; i < state.maxSlots; i++) {
-      const slotNum = String(i + 1).padStart(2, "0");
-      const entry = history[i];
-      if (!entry) {
-        evidenceSlotsHtml += `
-          <div class="evidence-slot-card empty-slot">
-            <div class="slot-num-tag">EVIDENCE SLOT ${slotNum}</div>
-            <div style="font-size:1.45rem;opacity:0.38">🔎</div>
-            <div style="font-family:var(--font-serif);font-size:0.92rem">Blank Evidence Slot</div>
-          </div>
-        `;
-      } else {
-        const card = CARD_MAP[entry.cardId];
-        if (!card) continue;
-        const thumb = card.images && card.images[0] ? card.images[0].src : "";
-        evidenceSlotsHtml += `
-          <div class="evidence-slot-card filled-slot">
-            <span class="slot-num-tag">SLOT ${slotNum} · ${escapeHtml(entry.clock || "")}</span>
-            <div style="cursor:pointer;display:flex;flex-direction:column;gap:8px;flex:1" data-open-card="${escapeHtml(card.id)}">
-              ${thumb ? `<div class="doc-tile-thumb"><img src="${escapeHtml(thumb)}" alt="${escapeHtml(card.title)}" loading="lazy" /></div>` : ""}
-              <div class="doc-tile-title">${escapeHtml(card.title)}</div>
-            </div>
-          </div>
-        `;
-      }
-    }
-
-    const diff = getDifficulty(state.difficulty);
-    const timelineUnlocked = state.unlockedHints.includes("H1_TIMELINE") || state.indictmentSubmitted;
-    const hintsLeft = Math.max(0, MAX_HINTS - state.unlockedHints.length);
-
-    const timelineHintSectionHtml = timelineUnlocked
-      ? `<div class="block-horiz-panel">
-          <h3>⏱️ Master Timeline (Updates Live as You Read More Evidence)</h3>
-          <form id="form-add-note" style="display:flex;gap:8px;margin-bottom:16px;flex-wrap:wrap">
-            <input type="text" id="note-time-input" placeholder="10:46 PM" style="width:105px;padding:7px 10px;border-radius:8px;border:1px solid rgba(207,161,86,0.3);background:#120b07;color:#fffaf0;font-family:var(--font-mono)" />
-            <input type="text" id="note-text-input" placeholder="Add a timestamped deduction note..." style="flex:1;min-width:180px;padding:7px 10px;border-radius:8px;border:1px solid rgba(207,161,86,0.3);background:#120b07;color:#fffaf0" />
-            <button type="submit" class="ctrl-btn" style="border-color:var(--gold-bright)">+ Add Note</button>
-          </form>
-          ${buildDynamicTimelineHtml()}
-        </div>`
-      : `<div class="block-horiz-panel" style="border-style:dashed;display:flex;flex-direction:column;justify-content:center;gap:14px">
-          <div>
-            <h3 style="margin-bottom:6px">🔒 Synchronized Master Timeline</h3>
-            <p style="font-size:0.9rem;color:var(--text-muted)">
-              Unlock the Master Timeline as a Hint (-1 pt) to automatically plot timestamps from every clue you read (${hintsLeft} of ${MAX_HINTS} Hints remaining).
-            </p>
-          </div>
-          <div>
-            ${
-              diff.allowHints && hintsLeft > 0
-                ? `<button class="ctrl-btn" style="border-color:var(--gold-bright)" data-unlock-hint="H1_TIMELINE">💡 Unlock Master Timeline (-1 pt)</button>`
-                : `<span style="font-size:0.84rem;color:var(--text-dim)">${!diff.allowHints ? "Hints Sealed in Hardboiled Mode" : "No Hints Remaining"}</span>`
-            }
-          </div>
-        </div>`;
-
-    container.innerHTML = `
-      <div class="fixed-stage-header">
-        <div class="fixed-stage-left">
-          <div class="section-kicker">DETECTIVE CASE LOCKER</div>
-          <h2 class="section-title">Evidence Collection</h2>
-          <div class="fixed-scroll-controls">
-            <button class="ctrl-btn" type="button" data-hscroll-target="collection-blocks-track" data-hscroll-dir="-1">← Scroll Left</button>
-            <button class="ctrl-btn" type="button" data-hscroll-target="collection-blocks-track" data-hscroll-dir="1">Scroll Right →</button>
-          </div>
-        </div>
-      </div>
-
-      <div class="blocks-horiz-track" id="collection-blocks-track">
-        <div class="block-horiz-panel">
-          <h3>📂 Public Initial Findings</h3>
-          <div class="collection-slots-grid">
-            ${publicSlotsHtml}
-            ${testimoniesTileHtml}
-          </div>
-        </div>
-
-        <div class="block-horiz-panel">
-          <h3>🔎 Investigation Evidence Slots (${filledCount} / ${state.maxSlots} Filled)</h3>
-          <div class="collection-slots-grid">
-            ${evidenceSlotsHtml}
-          </div>
-        </div>
-
-        ${timelineHintSectionHtml}
-      </div>
-    `;
-  }
-
-  // ================= ACT 2: INTRO + CLEAN VISUAL SEARCH BOARD =================
-  function renderManorPanel() {
-    const container = document.getElementById("panel-manor");
-    if (!container) return;
-
-    // Act 2 Step 0: Dedicated Act 2 Intro Page (CTA pinned in bottom action dock)
-    if ((state.act2Step || 0) === 0) {
-      container.innerHTML = `
-        <div class="act1-intro-stage act-intro-compact">
-          <div class="act1-intro-kicker">ACT 2</div>
-          <div class="act-intro-header-row">
-            <h2 class="act1-intro-title">Search Manor Grounds</h2>
-          </div>
-          <p class="act1-intro-lead">
-            Each uncovered evidence fills up 1 evidence slot and is stored in your Evidence Collection. You have <strong>${state.maxSlots} slots</strong>.
-          </p>
-          <div class="act1-intro-art">
-            <img src="assets/03_Scenes/S01_Rose_Manor.jpg" alt="Rose Manor Estate at Midnight" />
-          </div>
-        </div>
-      `;
-      return;
-    }
-
-    const locked = isInvestigationClosed();
-    const remaining = Math.max(0, state.maxSlots - state.slotsUsed);
-
-    const scenesStripHtml = DATA.manorScenes
-      .map(
-        (sc, idx) => `<button class="scene-mini-card" type="button" data-gallery-group="passages" data-gallery-index="${idx}">
-          <div class="search-card-media">
-            <img src="${escapeHtml(sc.src)}" alt="${escapeHtml(sc.title)}" loading="lazy" />
-          </div>
-          <div class="search-card-footer">
-            <div class="search-card-title">${escapeHtml(sc.title)}</div>
-            <div class="search-card-tag">${escapeHtml(sc.tag)}</div>
-          </div>
-        </button>`
-      )
-      .join("");
-
-    const locCardsHtml = DATA.locations
-      .map((loc) => {
-        const idA = loc.cards.A.id;
-        const idB = loc.cards.B.id;
-        const hasA = state.unlockedCards.includes(idA);
-        const hasB = state.unlockedCards.includes(idB);
-        const canSearchB = hasA;
-
-        return `<div class="search-unified-card">
-          <div class="search-card-media search-card-media-dark">
-            <img src="${escapeHtml(loc.sceneImage)}" alt="${escapeHtml(loc.name)}" loading="lazy" />
-            <div class="search-card-overlay-actions">
-              <button class="preview-slot-btn ${hasA ? "unlocked" : ""}"
-                type="button"
-                data-card-action="${idA}"
-                ${!hasA && locked ? "disabled" : ""}>
-                ${
-                  hasA
-                    ? "✓ Evidence A"
-                    : locked
-                    ? "Evidence A (Locked)"
-                    : "Evidence A · 1 Slot"
-                }
-              </button>
-              <button class="preview-slot-btn ${hasB ? "unlocked" : ""}"
-                type="button"
-                data-card-action="${idB}"
-                ${!hasB && (!canSearchB || locked) ? "disabled" : ""}>
-                ${
-                  hasB
-                    ? "✓ Evidence B"
-                    : !canSearchB
-                    ? "Evidence B (Unlock A first)"
-                    : locked
-                    ? "Evidence B (Locked)"
-                    : "Evidence B · 1 Slot"
-                }
-              </button>
-            </div>
-          </div>
-          <div class="search-card-footer">
-            <div class="search-card-title">${escapeHtml(loc.name)}</div>
-          </div>
-        </div>`;
-      })
-      .join("");
-
-    const archivesHtml = DATA.archives
-      .map((arch) => {
-        const has = state.unlockedCards.includes(arch.id);
-        const thumb = arch.images && arch.images[0] ? arch.images[0] : null;
-
-        return `<div class="search-unified-card">
-          <div class="search-card-media search-card-media-dark">
-            ${thumb ? `<img src="${escapeHtml(thumb.src)}" alt="${escapeHtml(arch.title)}" loading="lazy" />` : ""}
-            <div class="search-card-overlay-actions single-action">
-              <button class="preview-slot-btn ${has ? "unlocked" : ""}"
-                type="button"
-                data-card-action="${arch.id}"
-                ${!has && locked ? "disabled" : ""}>
-                ${
-                  has
-                    ? "✓ Read Archive"
-                    : locked
-                    ? "Locked"
-                    : "Uncover · 1 Slot"
-                }
-              </button>
-            </div>
-          </div>
-          <div class="search-card-footer">
-            <div class="search-card-title">${escapeHtml(arch.title)}</div>
-          </div>
-        </div>`;
-      })
-      .join("");
-
-    container.innerHTML = `
-      <div class="fixed-stage-header">
-        <div class="section-kicker">ACT 2 · MANOR INVESTIGATION</div>
-        <div class="stage-title-row">
-          <h2 class="section-title">Search Manor Grounds</h2>
-        </div>
-        <div class="fixed-scroll-controls">
-          <button class="ctrl-btn" type="button" data-hscroll-target="manor-blocks-track" data-hscroll-dir="-1">← Scroll Left</button>
-          <button class="ctrl-btn" type="button" data-hscroll-target="manor-blocks-track" data-hscroll-dir="1">Scroll Right →</button>
-          <span class="act2-single-line-desc">Each uncovered evidence fills up 1 evidence slot and is stored in your Evidence Collection.</span>
-        </div>
-      </div>
-
-      <div class="blocks-horiz-track act2-blocks-track" id="manor-blocks-track">
-        <div class="block-horiz-panel act2-block-passages">
-          <h3>Estate Passages, Corridors &amp; Blind Spots</h3>
-          <div class="act2-grid-3">${scenesStripHtml}</div>
-        </div>
-
-        <div class="block-horiz-panel act2-block-locations">
-          <h3>Manor Locations</h3>
-          <div class="act2-grid-4">${locCardsHtml}</div>
-        </div>
-
-        <div class="block-horiz-panel act2-block-archives">
-          <h3>Manor Digital Archives</h3>
-          <div class="act2-grid-3">${archivesHtml}</div>
-        </div>
-      </div>
-    `;
-  }
-
-  // ================= ACT 3: SPOILER-FREE EDITABLE DEDUCTION NOTEPAD =================
-  function renderTimelinePanel() {
-    const container = document.getElementById("panel-timeline");
-    if (!container) return;
-
-    if (!state.scratchpad) {
-      state.scratchpad = {
-        red: { num: "", note: "" },
-        white: { num: "", note: "" },
-        black: { num: "", note: "" },
-        yellow: { num: "", note: "" },
-        pink: { num: "", note: "" },
-        blue: { num: "", note: "" }
-      };
-    }
-
-    const suspects = DATA.characters.filter((c) => !c.isVictim && !c.isStaff);
-    const scratchRowsHtml = suspects
-      .map((s) => {
-        const entry = state.scratchpad[s.id] || { num: "", note: "" };
-        return `<div class="editable-scratch-row">
-          <div style="display:flex;align-items:center;gap:10px">
-            <img class="pairing-avatar" src="${escapeHtml(s.portrait)}" alt="${escapeHtml(s.name)}" style="border-color:${s.color}" />
-            <div>
-              <div style="font-family:var(--font-serif);font-weight:700;color:#fffaf0">${escapeHtml(s.name)}</div>
-              <div style="font-size:0.74rem;color:var(--gold-soft);text-transform:uppercase;letter-spacing:0.08em">${escapeHtml(s.codename)}</div>
-            </div>
-          </div>
-          <input
-            type="text"
-            class="scratch-input"
-            placeholder="Location"
-            value="${escapeHtml(entry.num || "")}"
-            data-scratch-who="${escapeHtml(s.id)}"
-            data-scratch-field="num"
-          />
-          <input
-            type="text"
-            class="scratch-input"
-            placeholder="Write your team's notes on where they were & what they did..."
-            value="${escapeHtml(entry.note || "")}"
-            data-scratch-who="${escapeHtml(s.id)}"
-            data-scratch-field="note"
-          />
-        </div>`;
-      })
-      .join("");
-
-    const remaining = Math.max(0, state.maxSlots - state.slotsUsed);
-    const canResumeAct2 = state.deductionLocked && remaining > 0 && !state.indictmentSubmitted;
-
-    container.innerHTML = `
-      <div class="fixed-stage-header" style="padding-bottom:12px;border-bottom:1px solid rgba(207,161,86,0.2)">
-        <div class="section-kicker">CASE FILES · AVAILABLE ANYTIME</div>
-        <div class="stage-title-row">
-          <h2 class="section-title">Deduction Notes</h2>
-          <div class="fixed-stage-nav">
-            ${canResumeAct2 ? `<button class="ctrl-btn" id="btn-reopen-act2">↩ Resume Act 2 (${remaining} slots left)</button>` : ""}
-            <button class="secondary-cta fixed-nav-btn" data-open-panel="collection">🗂️ Open Evidence Collection</button>
-          </div>
-        </div>
-        <p class="section-desc">
-          Jot down suspect locations, alibis, and theories anytime during your investigation. Your notes save automatically.
-        </p>
-      </div>
-
-      <div class="card-box">
-        <h3>📝 Editable Suspect &amp; Timeline Notes</h3>
-        <div class="editable-scratch-list">
-          ${scratchRowsHtml}
-        </div>
-      </div>
-    `;
-  }
-
-  // ================= OFFICIAL 13-PT FINAL VERDICT SCORING (4 QUESTIONS) =================
-  function evaluateOfficialScore() {
-    const rub = DATA.indictmentRubric;
-    const ans = state.indictment;
-    const maxTotal = rub.maxPoints || 13;
-    const breakdown = [];
-
-    // Q1: Killer (1 or 2 names allowed; 5 pts if solely Blue Rose, 3 pts if Blue Rose + 1 other name, 0 pts if missed)
-    const pickedKillers = Array.isArray(ans.q1_killers) ? ans.q1_killers : [];
-    const killerRight = pickedKillers.includes(rub.q1.correct);
-    let pts1a = 0;
-    if (killerRight) {
-      pts1a = pickedKillers.length === 1 ? 5 : 3;
-    }
-    breakdown.push({ label: "Q1 · Identity of the Killer", earned: pts1a, max: 5 });
-
-    // Q2: Accomplice (2 pts)
-    const pts1b = ans.q1_accomplice === rub.q1.correctAccomplice ? 2 : 0;
-    breakdown.push({ label: "Q2 · Accomplice", earned: pts1b, max: 2 });
-
-    // Q3: Mask worn during the crime (3 pts)
-    const pts2 = ans.q2_mask === rub.q2.correct ? 3 : 0;
-    breakdown.push({ label: "Q3 · Mask Worn During the Crime", earned: pts2, max: 3 });
-
-    // Q4: True Cause of Death (3 pts)
-    const pts3 = ans.q3 === rub.q3.correct ? 3 : 0;
-    breakdown.push({ label: "Q4 · True Cause of Death", earned: pts3, max: 3 });
-
-    const rawScore = pts1a + pts1b + pts2 + pts3;
-    const hintPenalty = state.unlockedHints.length;
-    let finalScore = Math.max(0, rawScore - hintPenalty);
-    const capped = !killerRight && finalScore > 4;
-    if (capped) finalScore = 4;
-
-    return { rawScore, hintPenalty, finalScore, maxTotal, killerRight, capped, breakdown };
-  }
-
-  // ================= ACT 3 (FINAL VERDICT): SINGLE-PAGE HANDWRITTEN LETTER (4 QUESTIONS + STAMP) =================
-  function renderDeductionPanel() {
-    const container = document.getElementById("panel-deduction");
-    if (!container) return;
-
-    // Step 0: Dedicated Final Verdict Intro Page (CTA pinned in bottom action dock)
-    if ((state.act4Step || 0) === 0 && !state.indictmentSubmitted) {
-      container.innerHTML = `
-        <div class="act1-intro-stage act-intro-compact">
-          <div class="act1-intro-kicker">ACT 3</div>
-          <div class="act-intro-header-row">
-            <h2 class="act1-intro-title">Final Verdict</h2>
-          </div>
-          <p class="act1-intro-subtitle">Alright Detective, Ready to Turn In Your Killer?</p>
-          <p class="act1-intro-lead">
-            County police will clear the landslide at 7:30 AM. Answer all <strong>4 questions</strong> on your official verdict letter, place your detective seal upon it, and submit for up to <strong>13 points</strong>.
-          </p>
-          <div class="act1-intro-art">
-            <img src="assets/07_Story/Opening/N02_Six_Masks.jpg" alt="The six suspects waiting in the Grand Hall" />
-          </div>
-        </div>
-      `;
-      return;
-    }
-
-    const rub = DATA.indictmentRubric;
-    const ans = state.indictment;
-    const lockedSub = state.indictmentSubmitted;
-    const pickedKillers = Array.isArray(ans.q1_killers) ? ans.q1_killers : [];
-    const qIdx = Math.max(0, Math.min(3, state.verdictQuestionIdx || 0));
-    state.verdictQuestionIdx = qIdx;
-
-    const questions = [
-      {
-        num: 1,
-        roman: "I",
-        title: rub.q1.title,
-        hint: "Check 1 or 2 suspects (5 pts for sole killer, 3 pts if 2 selected)",
-        answered: pickedKillers.length > 0,
-        twoCol: true,
-        renderOptions: () =>
-          rub.q1.options
-            .map((o) => {
-              const checked = pickedKillers.includes(o.id);
-              return `<label class="letter-check-item ${checked ? "checked" : ""}">
-                <input type="checkbox" value="${o.id}" data-ind-killer="${o.id}" ${checked ? "checked" : ""} ${lockedSub ? "disabled" : ""} />
-                <span class="letter-ink-box">${checked ? "✓" : ""}</span>
-                <span class="letter-option-text">${escapeHtml(o.text)}</span>
-              </label>`;
-            })
-            .join("")
-      },
-      {
-        num: 2,
-        roman: "II",
-        title: rub.q1.accompliceTitle || "2. Was there an accomplice?",
-        hint: "Check one answer (2 pts)",
-        answered: Boolean(ans.q1_accomplice),
-        twoCol: true,
-        renderOptions: () =>
-          rub.q1.accompliceOptions
-            .map((o) => {
-              const checked = ans.q1_accomplice === o.id;
-              return `<label class="letter-check-item ${checked ? "checked" : ""}">
-                <input type="radio" name="ind_q1_acc" value="${o.id}" data-ind-field="q1_accomplice" ${checked ? "checked" : ""} ${lockedSub ? "disabled" : ""} />
-                <span class="letter-ink-box">${checked ? "✓" : ""}</span>
-                <span class="letter-option-text">${escapeHtml(o.text)}</span>
-              </label>`;
-            })
-            .join("")
-      },
-      {
-        num: 3,
-        roman: "III",
-        title: rub.q2.title,
-        hint: "Check one mask (3 pts)",
-        answered: Boolean(ans.q2_mask),
-        twoCol: true,
-        renderOptions: () =>
-          rub.q2.maskOptions
-            .map((o) => {
-              const checked = ans.q2_mask === o.id;
-              return `<label class="letter-check-item ${checked ? "checked" : ""}">
-                <input type="radio" name="ind_q2_mask" value="${o.id}" data-ind-field="q2_mask" ${checked ? "checked" : ""} ${lockedSub ? "disabled" : ""} />
-                <span class="letter-ink-box">${checked ? "✓" : ""}</span>
-                <span class="letter-option-text">${escapeHtml(o.text)}</span>
-              </label>`;
-            })
-            .join("")
-      },
-      {
-        num: 4,
-        roman: "IV",
-        title: rub.q3.title,
-        hint: "Check the true cause of death (3 pts)",
-        answered: Boolean(ans.q3),
-        twoCol: false,
-        renderOptions: () =>
-          rub.q3.options
-            .map((o) => {
-              const checked = ans.q3 === o.id;
-              return `<label class="letter-check-item ${checked ? "checked" : ""}">
-                <input type="radio" name="ind_q3" value="${o.id}" data-ind-field="q3" ${checked ? "checked" : ""} ${lockedSub ? "disabled" : ""} />
-                <span class="letter-ink-box">${checked ? "✓" : ""}</span>
-                <span class="letter-option-text">${escapeHtml(o.text)}</span>
-              </label>`;
-            })
-            .join("")
-      }
-    ];
-
-    const currentQ = questions[qIdx];
-    const allAnswered = questions.every((q) => q.answered);
-    const isLastQ = qIdx === questions.length - 1;
-
-    const stepPillsHtml = questions
-      .map(
-        (q, i) => `<button type="button"
-          class="letter-step-pill ${i === qIdx ? "active" : ""} ${q.answered ? "done" : ""}"
-          data-verdict-q="${i}">
-          <span>Q${q.num}</span>${q.answered ? " ✓" : ""}
-        </button>`
-      )
-      .join("");
-
-    container.innerHTML = `
-      <div class="verdict-single-stage">
-        <div class="verdict-letter-sheet ${lockedSub ? "is-stamped" : ""}" id="verdict-letter-sheet">
-          <div class="verdict-letter-head">
-            <div class="verdict-letter-crest">ROSE MANOR · DETECTIVE'S OFFICIAL INDICTMENT</div>
-            <div class="verdict-letter-steps">${stepPillsHtml}</div>
-          </div>
-
-          <div class="verdict-letter-body">
-            <div class="verdict-q-meta">Question ${currentQ.num} of ${questions.length} · ${escapeHtml(currentQ.hint)}</div>
-            <h2 class="verdict-letter-question">${escapeHtml(currentQ.title)}</h2>
-            <div class="verdict-letter-options ${currentQ.twoCol ? "two-col-options" : ""}">
-              ${currentQ.renderOptions()}
-            </div>
-          </div>
-
-          <div class="verdict-letter-footer">
-            <div>
-              ${
-                qIdx > 0
-                  ? `<button type="button" class="letter-nav-btn" data-verdict-q="${qIdx - 1}">← Previous Question</button>`
-                  : `<span class="letter-footer-note">Check your answer on the letter to continue</span>`
-              }
-            </div>
-
-            <div class="verdict-letter-right-action">
-              ${
-                lockedSub
-                  ? `<button type="button" class="primary-cta" data-top-stage="verdict">Open The Full Story →</button>`
-                  : !isLastQ
-                  ? `<button type="button" class="letter-next-btn" data-verdict-next="1" ${currentQ.answered ? "" : "disabled"}>
-                      Next Question →
-                    </button>`
-                  : `<button type="button" class="wax-stamp-submit-btn ${allAnswered ? "ready" : ""}" id="btn-submit-indictment" ${allAnswered ? "" : "disabled"}>
-                      <span class="wax-seal-emblem">🥀</span>
-                      <span class="wax-stamp-text">
-                        <strong>Stamp &amp; Submit Verdict</strong>
-                        <small>${allAnswered ? "Press to seal & unravel the truth" : "Answer all 4 questions first"}</small>
-                      </span>
-                    </button>`
-              }
-            </div>
-          </div>
-
-          <div class="verdict-ink-stamp-mark" aria-hidden="true">
-            <span>ROSE MANOR</span>
-            <strong>VERDICT SEALED</strong>
-            <span>COUNTY POLICE</span>
-          </div>
-        </div>
-      </div>
-    `;
-  }
-
-  // ================= THE FULL STORY UNRAVELED & ENDINGS =================
-  function renderVerdictPanel() {
-    const container = document.getElementById("panel-verdict");
-    if (!container) return;
-    if (!state.indictmentSubmitted) {
-      container.innerHTML = "";
-      return;
-    }
-    const res = evaluateOfficialScore();
-    let rankTitle = "";
-    if (res.finalScore >= 11) {
-      rankTitle = "🏆 The True Gardener: You pruned away every single lie";
-    } else if (res.finalScore >= 8) {
-      rankTitle = "🎖️ Master Detective: The killer is caught, only minor details lingered";
-    } else if (res.finalScore >= 5) {
-      rankTitle = "🔎 Junior Detective: You caught the right culprit, yet couldn't explain it all";
-    } else {
-      rankTitle = "🥀 Pricked by Thorns: The roses deceived you";
-    }
-
-    const breakdownRows = res.breakdown
-      .map(
-        (b) => `<tr>
-          <td>${escapeHtml(b.label)}</td>
-          <td style="font-family:var(--font-mono);font-weight:700;color:${b.earned === b.max ? "var(--emerald-soft)" : "var(--gold-soft)"}">${b.earned} / ${b.max}</td>
-        </tr>`
-      )
-      .join("");
-
-    const blueChar = DATA.characters.find((c) => c.id === "blue");
-    const monologueHtml = DATA.truthReveal.monologue
-      .map((p) => `<p style="margin-bottom:12px">${escapeHtml(p)}</p>`)
-      .join("");
-
-    let endingSectionHtml = "";
-    if (!res.killerRight) {
-      const we = DATA.truthReveal.wrongEnding;
-      endingSectionHtml = `
-        <div class="card-box gate-box" style="margin-top:20px">
-          <h3>🥀 ${escapeHtml(we.title)}</h3>
-          ${we.image ? renderEvidenceGalleryHtml([{ src: we.image, caption: we.caption || we.title }]) : ""}
-          ${we.text.map((p) => `<p style="margin-bottom:10px;font-family:var(--font-serif)">${escapeHtml(p)}</p>`).join("")}
-        </div>
-      `;
-    } else {
-      const mc = DATA.truthReveal.moralChoice;
-      const chosenObj = state.moralChoice ? mc[state.moralChoice] : null;
-      const chosenGallery = chosenObj
-        ? chosenObj.images
-          ? chosenObj.images
-          : chosenObj.image
-          ? [{ src: chosenObj.image, caption: chosenObj.caption || chosenObj.title }]
-          : []
-        : [];
-      endingSectionHtml = `
-        <div class="card-box gate-box" style="margin-top:20px">
-          <h3>⚖️ ${escapeHtml(mc.prompt)}</h3>
-          <div style="display:grid;grid-template-columns:1fr 1fr;gap:12px;margin:14px 0">
-            <button class="choice-card ${state.moralChoice === "exposeAll" ? "selected" : ""}" data-moral-pick="exposeAll">
-              <div class="choice-title">🌅 ${escapeHtml(mc.exposeAll.label)}</div>
-            </button>
-            <button class="choice-card ${state.moralChoice === "killerOnly" ? "selected" : ""}" data-moral-pick="killerOnly">
-              <div class="choice-title">🎭 ${escapeHtml(mc.killerOnly.label)}</div>
-            </button>
-          </div>
-          ${
-            chosenObj
-              ? `<div style="margin-top:16px;padding:18px;border-radius:12px;background:rgba(10,6,4,0.52);border-left:3px solid var(--gold-bright);font-family:var(--font-serif)">
-                  <h4 style="color:var(--gold-soft);font-size:1.18rem;margin-bottom:12px">${escapeHtml(chosenObj.title)}</h4>
-                  ${chosenGallery.length ? `<div style="margin-bottom:14px">${renderEvidenceGalleryHtml(chosenGallery)}</div>` : ""}
-                  ${chosenObj.text.map((p) => `<p style="margin-bottom:10px">${escapeHtml(p)}</p>`).join("")}
-                </div>`
-              : ""
-          }
-        </div>
-      `;
-    }
-
-    const attemptsGalleryHtml = DATA.truthReveal.motivesTable
-      .filter((m) => m.image)
-      .map(
-        (m) => `<div class="evidence-plate">
-          <div class="evidence-plate-imgwrap" style="height:175px" data-zoom-src="${escapeHtml(m.image)}" data-zoom-cap="${escapeHtml(m.caption || m.rose)}">
-            <img src="${escapeHtml(m.image)}" alt="${escapeHtml(m.rose)}" loading="lazy" />
-            <span class="art-zoom-pill">🔍 Inspect</span>
-          </div>
-          <div class="evidence-plate-cap">${escapeHtml(m.caption || m.rose)}</div>
-        </div>`
-      )
-      .join("");
-
-    const motivesRows = DATA.truthReveal.motivesTable
-      .map(
-        (m) => `<tr>
-          <td style="font-family:var(--font-serif);font-weight:700">${escapeHtml(m.rose)}</td>
-          <td>${escapeHtml(m.motive)}</td>
-          <td>${escapeHtml(m.attempt)}</td>
-          <td>${escapeHtml(m.whyFailed)}</td>
-        </tr>`
-      )
-      .join("");
-
-    const hiddenRelsHtml = DATA.truthReveal.hiddenRelationships
-      .map((r) => `<li><span>🥀</span><span>${escapeHtml(r)}</span></li>`)
-      .join("");
-
-    const chronRows = DATA.truthReveal.fullChronology
-      .map(
-        (row) => `<tr>
-          <td>${escapeHtml(row.time)}</td>
-          <td>${escapeHtml(row.text)}</td>
-        </tr>`
-      )
-      .join("");
-
-    container.innerHTML = `
-      <div class="card-box" style="border-color:var(--gold-bright);text-align:center;margin-bottom:22px">
-        <div class="section-kicker">THE FULL STORY UNRAVELED · OFFICIAL SCORE</div>
-        <h2 style="font-family:var(--font-serif);font-size:2.2rem;color:#fffaf0;margin:6px 0">${res.finalScore} / ${res.maxTotal} PTS</h2>
-        <div style="font-family:var(--font-serif);font-size:1.18rem;color:var(--gold-soft);font-weight:700">${escapeHtml(rankTitle)}</div>
-        <div style="font-size:0.84rem;color:var(--text-muted);margin-top:8px">
-          Verdict Delivered at ${formatClock(state.slotsUsed)} (${state.slotsUsed} / ${state.maxSlots} turns used)
-          · Hint Penalty: -${res.hintPenalty} pt${res.hintPenalty === 1 ? "" : "s"}
-          ${res.capped ? " · (Capped at 5 pts because Question 1 missed the true killer)" : ""}
-        </div>
-
-        <table class="evidence-table" style="max-width:620px;margin:16px auto 0;text-align:left">
-          <thead><tr><th>Scoring Item</th><th>Points</th></tr></thead>
-          <tbody>${breakdownRows}</tbody>
-        </table>
-      </div>
-
-      <div class="card-box" style="font-family:var(--font-serif);font-size:1.05rem;line-height:1.76">
-        <h3>💙 The Truth (Read Aloud): The Wrong Note in ‘The Winter Rose’</h3>
-        <div class="truth-showcase">
-          <div class="truth-art-stack">
-            <div class="oil-frame zoomable-art" style="height:210px"
-                 data-zoom-src="${escapeHtml(DATA.truthReveal.confessionImage || (blueChar && blueChar.portrait) || "")}"
-                 data-zoom-cap="Dawn in the Grand Hall: Elena Ward (Blue Rose) confesses the truth of Clara Linwood's death">
-              <img src="${escapeHtml(DATA.truthReveal.confessionImage || (blueChar && blueChar.portrait) || "")}" alt="Elena Ward's Dawn Confession" />
-              <span class="art-zoom-pill">🔍 Inspect</span>
-            </div>
-            ${
-              DATA.truthReveal.alibiTrickImage
-                ? `<div class="oil-frame zoomable-art" style="height:190px"
-                        data-zoom-src="${escapeHtml(DATA.truthReveal.alibiTrickImage)}"
-                        data-zoom-cap="The Music Room Alibi Trick: Mannequin Stand #8 wearing the Blue Rose mask before the auto-player grand piano">
-                    <img src="${escapeHtml(DATA.truthReveal.alibiTrickImage)}" alt="Stand #8 and Auto-Player Grand Piano" />
-                    <span class="art-zoom-pill">🔍 Inspect</span>
-                  </div>`
-                : ""
-            }
-            <div class="oil-frame zoomable-art" style="height:190px"
-                 data-zoom-src="${escapeHtml(DATA.truthReveal.heroImage)}"
-                 data-zoom-cap="Cultivar L-06: ‘Colorless’ blooming at dawn in the Glass Greenhouse">
-              <img src="${escapeHtml(DATA.truthReveal.heroImage)}" alt="The Colorless Rose" />
-              <span class="art-zoom-pill">🔍 Inspect</span>
-            </div>
-          </div>
-          <div>${monologueHtml}</div>
-        </div>
-      </div>
-
-      ${endingSectionHtml}
-
-      <div class="card-box" style="margin-top:20px">
-        <h3>🌹 The Six Roses: Motives &amp; Six Murder Attempts</h3>
-        <p style="font-size:0.88rem;color:var(--gold-soft);font-style:italic;margin-bottom:14px">
-          ${escapeHtml(DATA.truthReveal.corePrinciple)}
-        </p>
-        ${attemptsGalleryHtml ? `<div class="attempts-oil-grid">${attemptsGalleryHtml}</div>` : ""}
-        <table class="evidence-table">
-          <thead>
-            <tr>
-              <th>Codename</th>
-              <th>Motive</th>
-              <th>Weapon &amp; Method</th>
-              <th>Why It Failed / Succeeded</th>
-            </tr>
-          </thead>
-          <tbody>${motivesRows}</tbody>
-        </table>
-      </div>
-
-      ${
-        DATA.truthReveal.flashbackImages && DATA.truthReveal.flashbackImages.length
-          ? `<div class="card-box" style="margin-top:20px">
-              <h3>🔥 Twenty Years Ago: The Crime Behind ‘Colorless’</h3>
-              ${renderEvidenceGalleryHtml(DATA.truthReveal.flashbackImages)}
-            </div>`
-          : ""
-      }
-
-      <div class="card-box" style="margin-top:20px">
-        <h3>🕸️ Hidden Relationships Beneath the Masks</h3>
-        <ul class="goal-list">${hiddenRelsHtml}</ul>
-      </div>
-
-      <div class="card-box" style="margin-top:20px">
-        <h3>🕰️ Complete Chronological Reconstruction of the Night</h3>
-        ${
-          DATA.truthReveal.reconstructionMap
-            ? `<div style="margin-bottom:16px">
-                <div class="atlas-plate-stage" data-zoom-src="${escapeHtml(DATA.truthReveal.reconstructionMap)}" data-zoom-cap="PLATE 04 · The Borrowed Mask: Complete Movement Reconstruction of Blue Rose &amp; All Five Guests">
-                  <img src="${escapeHtml(DATA.truthReveal.reconstructionMap)}" alt="Plate 04: The Borrowed Mask Movement Reconstruction" loading="lazy" />
-                  <span class="art-zoom-pill">🔍 Click Plate 04 Reconstruction Map to Enlarge</span>
-                </div>
-              </div>`
-            : ""
-        }
-        <table class="evidence-table">
-          <thead>
-            <tr>
-              <th>Time</th>
-              <th>What Truly Happened at Rose Manor</th>
-            </tr>
-          </thead>
-          <tbody>${chronRows}</tbody>
-        </table>
-      </div>
-    `;
-  }
-
-  // ================= MODALS (CARD READER & SETTINGS/HINTS) =================
-  function renderCardBodyHtml(card, compact = false) {
-    let html = renderEvidenceGalleryHtml(card.images, compact);
-
-    if (card.images) {
-      card.images.forEach((img) => {
-        if (img.inlineQuote) {
-          html += `<div class="finding-inline-quote">${escapeHtml(img.inlineQuote)}</div>`;
-        }
-        if (img.inlineTable) {
-          const headers = img.inlineTable.headers.map((h) => `<th>${escapeHtml(h)}</th>`).join("");
-          const rows = img.inlineTable.rows
-            .map((r) => `<tr><td>${escapeHtml(r.time)}</td><td>${escapeHtml(r.text)}</td></tr>`)
-            .join("");
-          html += `<table class="evidence-table"><thead><tr>${headers}</tr></thead><tbody>${rows}</tbody></table>`;
-        }
-        if (img.inlineNote) {
-          html += `<p style="font-style:italic;color:var(--gold-soft);text-align:center">${escapeHtml(img.inlineNote)}</p>`;
-        }
-      });
-    }
-
-    if (card.announcementBox) {
-      html += `<div class="midnight-return-box" style="margin:6px 0">
-        <h3 style="color:#fffaf0;margin-bottom:8px">${escapeHtml(card.announcementBox.title)}</h3>
-        ${(card.announcementBox.paragraphs || []).map((p) => `<p>${escapeHtml(p)}</p>`).join("")}
-      </div>`;
-    }
-
-    if (card.table) {
-      const headers = card.table.headers.map((h) => `<th>${escapeHtml(h)}</th>`).join("");
-      const rows = card.table.rows
-        .map((r) => {
-          if (r.mask !== undefined) {
-            return `<tr><td>${escapeHtml(r.time)}</td><td>${escapeHtml(r.mask)}</td><td>${escapeHtml(r.text)}</td></tr>`;
-          }
-          return `<tr><td>${escapeHtml(r.time)}</td><td>${escapeHtml(r.text)}</td></tr>`;
-        })
-        .join("");
-      html += `<table class="evidence-table"><thead><tr>${headers}</tr></thead><tbody>${rows}</tbody></table>`;
-    }
-
-    const paras = card.content || [];
-    html += paras.map((p) => `<p>${escapeHtml(p)}</p>`).join("");
-    return html;
-  }
-
-  function openCardModal(cardId) {
-    const card = CARD_MAP[cardId];
-    if (!card) return;
-    currentModalCardId = cardId;
-
-    if (!state.readCards.includes(cardId)) {
-      state.readCards.push(cardId);
-      saveState(true);
-      renderTopBar();
-      renderLeftRail();
-      if (state.activePanel === "collection") renderCollectionPanel();
-    }
-
-    const kickerMap = {
-      public: "INITIAL SITE FINDING",
-      location: "MANOR LOCATION EVIDENCE",
-      archive: "MANOR DIGITAL ARCHIVE",
-      confrontation: "CONFRONTATION CONFESSION"
-    };
-
-    const displayTitle = card.category === "public" ? cleanPublicTitle(card.title) : card.title;
-    document.getElementById("modal-kicker").textContent = kickerMap[card.category] || "EVIDENCE";
-    document.getElementById("modal-title").textContent = displayTitle;
-    document.getElementById("modal-body").innerHTML = renderCardBodyHtml(card, false);
-
-    document.getElementById("modal-footer").innerHTML = `
-      <span style="font-size:0.78rem;color:var(--text-muted)">Click any painting to enlarge · Esc closes</span>
-    `;
-
+  function openModal({ kicker, title, bodyHtml, footerHtml = "", wide = false }) {
+    const card = document.getElementById("modal-card");
+    card.classList.toggle("wide", !!wide);
+    document.getElementById("modal-kicker").textContent = kicker || "EVIDENCE";
+    document.getElementById("modal-title").textContent = title || "";
+    document.getElementById("modal-body").innerHTML = bodyHtml;
+    document.getElementById("modal-footer").innerHTML = footerHtml;
     document.getElementById("modal-backdrop").classList.remove("hidden");
-  }
-
-  function unlockOrOpenCard(cardId) {
-    const card = CARD_MAP[cardId];
-    if (!card) return;
-    if (state.unlockedCards.includes(cardId)) {
-      openCardModal(cardId);
-      return;
-    }
-
-    if (isInvestigationClosed()) {
-      showToast("Investigation slots are locked! Review your Evidence Collection and complete your deduction.");
-      return;
-    }
-
-    if (card.category === "location" && card.slot === "B") {
-      const loc = DATA.locations.find((l) => l.id === card.locId);
-      if (loc && !state.unlockedCards.includes(loc.cards.A.id)) {
-        showToast(`Uncover "${loc.cards.A.shortLabel || loc.cards.A.title}" before uncovering "${card.shortLabel || card.title}".`);
-        return;
-      }
-    }
-
-    state.slotsUsed += 1;
-    state.unlockedCards.push(cardId);
-    if (!Array.isArray(state.slotHistory)) state.slotHistory = [];
-    state.slotHistory.push({
-      type: "card",
-      cardId,
-      clock: formatClock(state.slotsUsed)
-    });
-
-    if (state.slotsUsed >= state.maxSlots) {
-      state.deductionLocked = true;
-      state.act2Completed = true;
-      state.act3Completed = true;
-      showToast(`🕰️ ${getEndClock()} reached! All ${state.maxSlots} evidence slots are filled. Act 3 / Final Verdict is now unlocked!`);
-    }
-    window.RoseAudio.playClueUnlock();
-    saveState();
-    renderAll();
-    openCardModal(cardId);
-  }
-
-  function openSyncAndHintsModal(focusHints = false) {
-    const diff = getDifficulty(state.difficulty);
-    currentModalCardId = null;
-
-    if (focusHints) {
-      document.getElementById("modal-kicker").textContent = `DETECTIVE ASSISTANCE · MAX ${MAX_HINTS} HINTS ALLOWED`;
-      document.getElementById("modal-title").textContent = `Official Hint Cards (${state.unlockedHints.length}/${MAX_HINTS} Used · -1 pt each)`;
-
-      let hintsBlock = "";
-      if (!diff.allowHints) {
-        hintsBlock = `<div class="card-box" style="padding:16px;border-color:var(--crimson)">
-          <strong>🥀 Hardboiled Mode Active</strong>
-          <p style="font-size:0.86rem;color:var(--text-muted);margin-top:4px">Official Hint Cards are sealed shut under Hardboiled rules.</p>
-        </div>`;
-      } else {
-        const limitReached = state.unlockedHints.length >= MAX_HINTS;
-        const hintsHtml = DATA.hints
-          .map((h) => {
-            const opened = state.unlockedHints.includes(h.id);
-            return `<div class="card-box" style="padding:14px;margin-bottom:10px">
-              <div style="display:flex;justify-content:space-between;align-items:center;gap:10px">
-                <strong style="color:var(--gold-soft)">${escapeHtml(h.title)}</strong>
-                ${
-                  opened
-                    ? `<span class="tab-badge">Unlocked</span>`
-                    : `<button class="ctrl-btn" data-unlock-hint="${h.id}" ${limitReached ? "disabled" : ""}>💡 Unlock (-1 pt)</button>`
-                }
-              </div>
-              ${
-                opened
-                  ? `<p style="margin-top:8px;color:#fffaf0;font-family:var(--font-serif)">${escapeHtml(h.text)}</p>
-                     ${
-                       h.isTimelineUnlock
-                         ? `<div style="margin-top:10px"><button class="secondary-cta" style="padding:7px 14px;font-size:0.84rem" data-open-panel="collection" id="btn-goto-timeline-in-collection">🗂️ View Master Timeline in Evidence Collection →</button></div>`
-                         : ""
-                     }`
-                  : ""
-              }
-            </div>`;
-          })
-          .join("");
-        hintsBlock = `<div>
-          <p style="font-size:0.85rem;color:var(--text-muted);margin-bottom:12px">Only ${MAX_HINTS} hints are allowed for this game (-1 point each).</p>
-          ${hintsHtml}
-        </div>`;
-      }
-
-      document.getElementById("modal-body").innerHTML = hintsBlock;
-      document.getElementById("modal-footer").innerHTML = `<span></span>`;
-      document.getElementById("modal-backdrop").classList.remove("hidden");
-      return;
-    }
-
-    document.getElementById("modal-kicker").textContent = "DISPLAY · AUDIO · TEAM SYNC · CASE CONTROLS";
-    document.getElementById("modal-title").textContent = "Settings";
-
-    const displayAudioBlock = `
-      <div class="card-box" style="padding:16px;margin-bottom:14px">
-        <h3 style="margin-bottom:12px">🎛️ Display, Audio &amp; Story Controls</h3>
-        <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:10px">
-          <button class="ctrl-btn" style="justify-content:center;padding:10px 14px" id="btn-settings-view">
-            ${state.view === "tv" ? "📺 Screen: TV / Projector" : "💻 Screen: Laptop / Desktop"}
-          </button>
-          <button class="ctrl-btn" style="justify-content:center;padding:10px 14px" id="btn-settings-audio">
-            ${window.RoseAudio.isEnabled() ? "🔊 Music: ON" : "🔇 Music: OFF"}
-          </button>
-          <button class="ctrl-btn" style="justify-content:center;padding:10px 14px" id="btn-settings-fullscreen">
-            ⛶ Toggle Fullscreen
-          </button>
-          <button class="ctrl-btn" style="justify-content:center;padding:10px 14px" id="btn-settings-prologue">
-            📜 Re-read Opening Story
-          </button>
-        </div>
-      </div>
-    `;
-
-    const syncSection = liveSync.available
-      ? `<div class="card-box" style="padding:14px;margin-bottom:14px;border-color:var(--emerald)">
-          <h3>🟢 Live Multi-Device Team Room Sync (Server Active)</h3>
-          <p style="font-size:0.84rem;color:var(--text-muted);margin-bottom:10px">
-            Enter the same 4-letter Room Code on your living-room TV and teammates' laptops on this LAN server to synchronize every unsealed card, timeline event, and worksheet live!
-          </p>
-          <div style="display:flex;gap:8px">
-            <input id="input-room-code" type="text" maxlength="8" value="${escapeHtml(liveSync.roomCode || "ROSE")}"
-              style="padding:8px 12px;border-radius:8px;border:1px solid var(--gold-bright);background:#120b07;color:#fffaf0;font-family:var(--font-mono);text-transform:uppercase;width:130px" />
-            <button class="primary-cta" style="padding:8px 18px" id="btn-join-room">Connect Live Room</button>
-          </div>
-        </div>`
-      : `<div class="card-box" style="padding:14px;margin-bottom:14px">
-          <h3>🔗 Shareable Team Snapshot Code (Serverless)</h3>
-          <p style="font-size:0.83rem;color:var(--text-muted);margin-bottom:10px">
-            Running in standalone mode (run <code>python3 server.py</code> for automatic multi-device LAN sync). You can also copy or import a snapshot code anytime:
-          </p>
-          <div style="display:flex;gap:8px;flex-wrap:wrap">
-            <button class="ctrl-btn" id="btn-copy-snapshot">📋 Copy Progress Code</button>
-            <button class="ctrl-btn" id="btn-import-snapshot">📥 Import Progress Code</button>
-          </div>
-        </div>`;
-
-    document.getElementById("modal-body").innerHTML = `
-      ${displayAudioBlock}
-      ${syncSection}
-      <div class="card-box" style="padding:14px;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px">
-        <div>
-          <strong>Return to Title Screen / Reset Case</strong>
-          <div style="font-size:0.8rem;color:var(--text-muted)">Change difficulty / turn allowance or clear progress for a fresh playthrough</div>
-        </div>
-        <div style="display:flex;gap:8px">
-          <button class="ctrl-btn" id="btn-back-lobby">Title Screen</button>
-          <button class="ctrl-btn" style="border-color:var(--crimson-bright);color:#fecdd3" id="btn-hard-reset">🗑️ Reset All</button>
-        </div>
-      </div>
-    `;
-    document.getElementById("modal-footer").innerHTML = `<span></span>`;
-    document.getElementById("modal-backdrop").classList.remove("hidden");
-  }
-
-  // ================= EVENT DELEGATION =================
-  function playCoverOverviewVideo() {
-    const frame = document.getElementById("cover-video-frame");
-    if (!frame) return;
-    const videoSrc = "assets/05_Video/case_overview.mp4";
-
-    // Attempt to play real Creative asset if dropped in; otherwise display clean placeholder notice
-    const vid = document.createElement("video");
-    vid.src = videoSrc;
-    vid.controls = true;
-    vid.autoplay = true;
-    vid.style.width = "100%";
-    vid.style.height = "100%";
-    vid.style.objectFit = "cover";
-
-    vid.addEventListener("loadeddata", () => {
-      frame.innerHTML = "";
-      frame.appendChild(vid);
-    });
-
-    vid.addEventListener("error", () => {
-      showToast("🎬 1–2 Min Case Overview Video Placeholder: Ready for Creative Lead's video file!");
-    });
-  }
-
-  function bindEvents() {
-    function onClick(id, fn) {
-      const el = document.getElementById(id);
-      if (el) el.addEventListener("click", fn);
-    }
-
-    onClick("cover-audio-btn", () => {
-      window.RoseAudio.toggleAmbient();
-      renderAll();
-    });
-
-    onClick("btn-play-overview-video", playCoverOverviewVideo);
-
-    onClick("btn-goto-setup", () => {
-      state.onCover = false;
-      renderAll();
-      scrollToTopInstant();
-    });
-
-    onClick("btn-back-to-cover", () => {
-      state.onCover = true;
-      renderAll();
-      scrollToTopInstant();
-    });
-
-    onClick("btn-cover-resume", () => {
-      const saved = loadSavedState();
-      if (saved) {
-        state = saved;
-        state.onCover = false;
-        state.inPrologue = false;
-        renderAll();
-      }
-    });
-
-    onClick("welcome-audio-btn", () => {
-      window.RoseAudio.toggleAmbient();
-      renderAll();
-    });
-
-    document.querySelectorAll("[data-pick-view]").forEach((btn) => {
-      btn.addEventListener("click", () => {
-        state.view = btn.dataset.pickView;
-        renderAll();
-      });
-    });
-
-    onClick("btn-start-game", () => {
-      const keepView = state.view;
-      const keepDiff = state.difficulty;
-      state = createDefaultState(keepDiff, keepView);
-      state.onCover = false;
-      state.started = true;
-      state.inPrologue = true;
-      state.prologueStage = 1;
-      window.RoseAudio.playPianoMotif(false);
-      saveState();
-      renderAll();
-      scrollToTopInstant();
-    });
-
-    // Prologue Navigation & Audio Controls (Stages 1, 2, 4, 5)
-    [
-      "prologue-audio-btn-1",
-      "prologue-audio-btn-2",
-      "prologue-audio-btn-4",
-      "prologue-audio-btn-5"
-    ].forEach((id) => {
-      onClick(id, () => {
-        window.RoseAudio.toggleAmbient();
-        renderAll();
-      });
-    });
-
-    function finishPrologueIntoManor() {
-      clearUnmaskTimers();
-      stopPrologueNarration();
-      state.inPrologue = false;
-      state.activePanel = "act1";
-      setAct1Step(0);
-      saveState();
-      renderAll();
-      scrollToTopInstant();
-    }
-
-    onClick("btn-gate-back", () => {
-      state.started = false;
-      state.onCover = false;
-      renderAll();
-      scrollToTopInstant();
-    });
-
-    onClick("btn-gate-next", () => {
-      state.prologueStage = 2;
-      saveState(true);
-      renderAll();
-      scrollToTopInstant();
-    });
-
-    onClick("btn-letter-back", () => {
-      state.prologueStage = 1;
-      saveState(true);
-      renderAll();
-      scrollToTopInstant();
-    });
-
-    onClick("btn-letter-next", () => {
-      state.prologueStage = 4;
-      saveState(true);
-      renderAll();
-      scrollToTopInstant();
-    });
-
-    onClick("btn-hall-back", () => {
-      stopPrologueNarration();
-      state.prologueStage = 2;
-      saveState(true);
-      renderAll();
-      scrollToTopInstant();
-    });
-
-    onClick("btn-hall-next", () => {
-      stopPrologueNarration();
-      state.prologueStage = 5;
-      state.unmaskIndex = 0;
-      saveState(true);
-      renderAll();
-      scrollToTopInstant();
-    });
-
-    onClick("btn-unmask-back", () => {
-      clearUnmaskTimers();
-      state.prologueStage = 4;
-      saveState(true);
-      renderAll();
-      scrollToTopInstant();
-    });
-
-    onClick("btn-unmask-skip", () => {
-      const seq = getUnmaskSequence();
-      state.revealedMasks = seq.map((c) => c.id);
-      state.completedDossiers = seq.map((c) => c.id);
-      finishPrologueIntoManor();
-    });
-
-    onClick("btn-unmask-prev", () => {
-      clearUnmaskTimers();
-      if ((state.unmaskIndex || 0) <= 0) {
-        state.prologueStage = 4;
-      } else {
-        state.unmaskIndex -= 1;
-      }
-      saveState(true);
-      renderAll();
-      scrollToTopInstant();
-    });
-
-    onClick("btn-unmask-next", () => {
-      const nextBtn = document.getElementById("btn-unmask-next");
-      if (nextBtn && nextBtn.disabled) return;
-      clearUnmaskTimers();
-      const seq = getUnmaskSequence();
-      const idx = Math.max(0, Math.min(state.unmaskIndex || 0, seq.length - 1));
-      if (idx >= seq.length - 1) {
-        finishPrologueIntoManor();
-      } else {
-        state.unmaskIndex = idx + 1;
-        saveState(true);
-        renderAll();
-        scrollToTopInstant();
-      }
-    });
-
-    onClick("btn-toggle-narration", togglePrologueNarration);
-
-    onClick("btn-toggle-transcript", () => {
-      const drawer = document.getElementById("narration-transcript-drawer");
-      const btn = document.getElementById("btn-toggle-transcript");
-      if (!drawer || !btn) return;
-      const isHidden = drawer.classList.toggle("hidden");
-      btn.textContent = isHidden ? "📜 View Grand Hall Script" : "📜 Hide Grand Hall Script";
-    });
-
-    onClick("btn-resume-game", () => {
-      const saved = loadSavedState();
-      if (saved) {
-        state = saved;
-        state.onCover = false;
-        state.inPrologue = false;
-        renderAll();
-      }
-    });
-
-    onClick("btn-home-title", () => {
-      state.inPrologue = true;
-      state.prologueStage = 1;
-      renderAll();
-      window.scrollTo({ top: 0, behavior: "smooth" });
-    });
-
-    onClick("btn-sync-menu", () => openSyncAndHintsModal(false));
-    onClick("btn-open-hints", () => openSyncAndHintsModal(true));
-
-    onClick("btn-modal-close", closeModal);
-    onClick("modal-backdrop", (e) => {
-      if (e.target.id === "modal-backdrop") closeModal();
-    });
-
-    onClick("btn-close-lightbox", closeArtLightbox);
-    onClick("btn-lightbox-prev", () => stepLightboxGallery(-1));
-    onClick("btn-lightbox-next", () => stepLightboxGallery(1));
-    onClick("art-lightbox", (e) => {
-      if (e.target.id === "art-lightbox" || e.target.classList.contains("art-lightbox-inner")) {
-        closeArtLightbox();
-      }
-    });
-
-    document.body.addEventListener("click", (e) => {
-      const hscrollBtn = e.target.closest("[data-hscroll-target]");
-      if (hscrollBtn) {
-        const track = document.getElementById(hscrollBtn.dataset.hscrollTarget);
-        const dir = parseInt(hscrollBtn.dataset.hscrollDir, 10) || 1;
-        if (track && typeof track.scrollBy === "function") {
-          track.scrollBy({ left: dir * 340, behavior: "smooth" });
-        }
-        return;
-      }
-
-      const toggleTestimonyEl = e.target.closest("[data-toggle-testimony]");
-      if (toggleTestimonyEl) {
-        const cid = toggleTestimonyEl.dataset.toggleTestimony;
-        const track = document.getElementById("testimonies-horiz-track");
-        const prevLeft = track ? track.scrollLeft : 0;
-        if (!Array.isArray(state.heardTestimonies)) state.heardTestimonies = [];
-        if (state.activeTestimonyCharId === cid) {
-          state.activeTestimonyCharId = null;
-        } else {
-          state.activeTestimonyCharId = cid;
-          if (!state.heardTestimonies.includes(cid)) {
-            state.heardTestimonies.push(cid);
-          }
-          window.RoseAudio.playClueUnlock();
-        }
-        saveState(true);
-        renderAct1Panel();
-        const newTrack = document.getElementById("testimonies-horiz-track");
-        if (newTrack && prevLeft > 0) newTrack.scrollLeft = prevLeft;
-        return;
-      }
-
-      const toggleBioEl = e.target.closest("[data-toggle-char-bio]");
-      if (toggleBioEl) {
-        const cid = toggleBioEl.dataset.toggleCharBio;
-        if (!Array.isArray(state.expandedCharBios)) state.expandedCharBios = [];
-        const pos = state.expandedCharBios.indexOf(cid);
-        if (pos >= 0) state.expandedCharBios.splice(pos, 1);
-        else state.expandedCharBios.push(cid);
-        saveState(true);
-        renderCharactersPanel();
-        return;
-      }
-
-      const collapseBtn = e.target.closest("[data-toggle-act-collapse]");
-      if (collapseBtn) {
-        if (collapseBtn.disabled) return;
-        const actId = collapseBtn.dataset.toggleActCollapse;
-        if (!Array.isArray(state.collapsedActs)) state.collapsedActs = [];
-        const pos = state.collapsedActs.indexOf(actId);
-        if (pos >= 0) state.collapsedActs.splice(pos, 1);
-        else state.collapsedActs.push(actId);
-        saveState(true);
-        renderLeftRail();
-        return;
-      }
-
-      const galleryEl = e.target.closest("[data-gallery-group]");
-      if (galleryEl && galleryEl.dataset.galleryGroup === "passages") {
-        const idx = parseInt(galleryEl.dataset.galleryIndex, 10) || 0;
-        const items = DATA.manorScenes.map((sc) => ({
-          src: sc.src,
-          caption: `${sc.title}: ${sc.note}`
-        }));
-        const picked = items[idx] || items[0];
-        if (picked) openArtLightbox(picked.src, picked.caption, items, idx);
-        return;
-      }
-
-      if (galleryEl && galleryEl.dataset.galleryGroup === "maps") {
-        const idx = parseInt(galleryEl.dataset.galleryIndex, 10) || 0;
-        const items = (DATA.atlasMaps || []).map((m) => ({
-          src: m.src,
-          caption: `${m.title} — ${m.subtitle}`
-        }));
-        const picked = items[idx] || items[0];
-        if (picked) openArtLightbox(picked.src, picked.caption, items, idx);
-        return;
-      }
-
-      const topStageBtn = e.target.closest("[data-top-stage]");
-      if (topStageBtn) {
-        if (topStageBtn.disabled) return;
-        navigateToTopStage(topStageBtn.dataset.topStage);
-        return;
-      }
-
-      const openPanelBtn = e.target.closest("[data-open-panel]");
-      if (openPanelBtn) {
-        const targetPanel = openPanelBtn.dataset.openPanel;
-        if (targetPanel === "manor" && !state.act1Completed) {
-          showToast("Please complete Act 1 first.");
-          return;
-        }
-        if (targetPanel === "deduction" && !state.act2Completed) {
-          showToast("Please complete Act 2 first.");
-          return;
-        }
-        if (targetPanel === "verdict" && !state.indictmentSubmitted) {
-          showToast("Submit your Final Verdict first to unlock The Full Story.");
-          return;
-        }
-        closeModal();
-        state.activePanel = targetPanel;
-        saveState(true);
-        renderAll();
-        scrollToTopInstant();
-        return;
-      }
-
-      const act1GotoBtn = e.target.closest("[data-act1-goto]");
-      if (act1GotoBtn) {
-        const nextStep = parseInt(act1GotoBtn.dataset.act1Goto, 10) || 0;
-        state.activePanel = "act1";
-        setAct1Step(nextStep);
-        saveState();
-        renderAll();
-        scrollToTopInstant();
-        return;
-      }
-
-      const act1JumpBtn = e.target.closest("[data-act1-jump]");
-      if (act1JumpBtn) {
-        const jumpStep = parseInt(act1JumpBtn.dataset.act1Jump, 10) || 0;
-        const maxAllowed = state.act1Completed ? 6 : state.act1MaxStep || 0;
-        if (jumpStep <= maxAllowed) {
-          state.activePanel = "act1";
-          setAct1Step(jumpStep);
-          saveState(true);
-          renderAll();
-          scrollToTopInstant();
-        }
-        return;
-      }
-
-      const act2GotoBtn = e.target.closest("[data-act2-goto]");
-      if (act2GotoBtn) {
-        const nextStep = parseInt(act2GotoBtn.dataset.act2Goto, 10) || 0;
-        state.activePanel = "manor";
-        setAct2Step(nextStep);
-        saveState();
-        renderAll();
-        scrollToTopInstant();
-        return;
-      }
-
-      const act2JumpBtn = e.target.closest("[data-act2-jump]");
-      if (act2JumpBtn && state.act1Completed) {
-        const jumpStep = parseInt(act2JumpBtn.dataset.act2Jump, 10) || 0;
-        const maxAllowed = state.act2Completed ? 1 : state.act2MaxStep || 0;
-        if (jumpStep <= maxAllowed) {
-          state.activePanel = "manor";
-          setAct2Step(jumpStep);
-          saveState(true);
-          renderAll();
-          scrollToTopInstant();
-        }
-        return;
-      }
-
-      if (e.target.closest("#btn-complete-act1")) {
-        DATA.publicCards.forEach((c) => {
-          if (!state.readCards.includes(c.id)) state.readCards.push(c.id);
-        });
-        state.readTestimonies = true;
-        state.act1MaxStep = 6;
-        state.act1Completed = true;
-        state.activePanel = "manor";
-        setAct2Step(0);
-        window.RoseAudio.playClueUnlock();
-        saveState();
-        renderAll();
-        scrollToTopInstant();
-        showToast("Act 1 Complete! Act 2 is now unlocked.");
-        return;
-      }
-
-      if (e.target.closest("#btn-complete-act2")) {
-        state.deductionLocked = true;
-        state.act2MaxStep = 1;
-        state.act2Completed = true;
-        state.act3Completed = true;
-        state.act4Step = 0;
-        state.verdictQuestionIdx = 0;
-        state.activePanel = "deduction";
-        window.RoseAudio.playClueUnlock();
-        saveState();
-        renderAll();
-        scrollToTopInstant();
-        showToast("Act 2 Complete! Evidence slots locked. Act 3 / Final Verdict is now unlocked.");
-        return;
-      }
-
-      const verdictQBtn = e.target.closest("[data-verdict-q]");
-      if (verdictQBtn) {
-        const targetIdx = parseInt(verdictQBtn.dataset.verdictQ, 10);
-        if (!Number.isNaN(targetIdx)) {
-          state.verdictQuestionIdx = Math.max(0, Math.min(3, targetIdx));
-          saveState(true);
-          renderDeductionPanel();
-        }
-        return;
-      }
-
-      if (e.target.closest("[data-verdict-next]")) {
-        const btn = e.target.closest("[data-verdict-next]");
-        if (btn && btn.disabled) return;
-        state.verdictQuestionIdx = Math.min(3, (state.verdictQuestionIdx || 0) + 1);
-        saveState(true);
-        renderDeductionPanel();
-        return;
-      }
-
-      const act4GotoBtn = e.target.closest("[data-act4-goto]");
-      if (act4GotoBtn) {
-        state.act4Step = parseInt(act4GotoBtn.dataset.act4Goto, 10) || 0;
-        state.activePanel = "deduction";
-        saveState(true);
-        renderAll();
-        scrollToTopInstant();
-        return;
-      }
-
-      const hallSceneEl = e.target.closest("[data-pick-hall-scene]");
-      if (hallSceneEl) {
-        state.hallSceneId = hallSceneEl.dataset.pickHallScene;
-        renderPrologue();
-        return;
-      }
-
-      const unmaskJumpEl = e.target.closest("[data-unmask-jump]");
-      if (unmaskJumpEl) {
-        if (unmaskJumpEl.disabled) return;
-        clearUnmaskTimers();
-        state.unmaskIndex = parseInt(unmaskJumpEl.dataset.unmaskJump, 10) || 0;
-        saveState(true);
-        renderUnmaskStage();
-        scrollToTopInstant();
-        return;
-      }
-
-      const diffEl = e.target.closest("[data-pick-diff]");
-      if (diffEl) {
-        state.difficulty = diffEl.dataset.pickDiff;
-        state.maxSlots = getDifficulty(state.difficulty).slots;
-        renderWelcome();
-        return;
-      }
-
-      const zoomEl = e.target.closest("[data-zoom-src]");
-      if (zoomEl) {
-        e.stopPropagation();
-        openArtLightbox(zoomEl.dataset.zoomSrc, zoomEl.dataset.zoomCap);
-        return;
-      }
-
-      const openCardEl = e.target.closest("[data-open-card]");
-      if (openCardEl) {
-        openCardModal(openCardEl.dataset.openCard);
-        return;
-      }
-
-      const cardActionEl = e.target.closest("[data-card-action]");
-      if (cardActionEl) {
-        unlockOrOpenCard(cardActionEl.dataset.cardAction);
-        return;
-      }
-
-      if (e.target.closest("#btn-reopen-act2")) {
-        if (state.slotsUsed < state.maxSlots && !state.indictmentSubmitted) {
-          state.deductionLocked = false;
-          state.activePanel = "manor";
-          setAct2Step(1);
-          saveState();
-          renderAll();
-          scrollToTopInstant();
-          showToast("Resumed Act 2 Investigation with your remaining evidence slots!");
-        }
-        return;
-      }
-
-      if (e.target.closest("#btn-submit-indictment")) {
-        const btn = e.target.closest("#btn-submit-indictment");
-        if (btn && btn.disabled) return;
-        const sheet = document.getElementById("verdict-letter-sheet");
-        if (sheet && !sheet.classList.contains("is-stamped")) {
-          sheet.classList.add("is-stamped");
-          window.RoseAudio.playClueUnlock();
-          setTimeout(() => submitFinalIndictment(), 720);
-        } else {
-          submitFinalIndictment();
-        }
-        return;
-      }
-
-      const moralEl = e.target.closest("[data-moral-pick]");
-      if (moralEl) {
-        state.moralChoice = moralEl.dataset.moralPick;
-        saveState();
-        renderVerdictPanel();
-        return;
-      }
-
-      const delNoteEl = e.target.closest("[data-del-note]");
-      if (delNoteEl) {
-        state.teamNotes = state.teamNotes.filter((n) => n.id !== delNoteEl.dataset.delNote);
-        saveState();
-        renderCollectionPanel();
-        return;
-      }
-
-      const hintEl = e.target.closest("[data-unlock-hint]");
-      if (hintEl) {
-        const hid = hintEl.dataset.unlockHint;
-        if (!state.unlockedHints.includes(hid)) {
-          if (state.unlockedHints.length >= MAX_HINTS) {
-            showToast(`Only ${MAX_HINTS} hints are allowed for this game!`);
-            return;
-          }
-          state.unlockedHints.push(hid);
-          window.RoseAudio.playClueUnlock();
-          saveState();
-          renderAll();
-          const modalOpen = !document.getElementById("modal-backdrop").classList.contains("hidden");
-          if (modalOpen) openSyncAndHintsModal(true);
-        }
-        return;
-      }
-
-      if (e.target.closest("#btn-join-room")) {
-        const inp = document.getElementById("input-room-code");
-        if (inp) joinLiveRoom(inp.value);
-        closeModal();
-        renderTopBar();
-        return;
-      }
-
-      if (e.target.closest("#btn-copy-snapshot")) {
-        const encoded = btoa(unescape(encodeURIComponent(JSON.stringify(state))));
-        navigator.clipboard?.writeText(encoded);
-        showToast("Copied team snapshot code to clipboard!");
-        return;
-      }
-
-      if (e.target.closest("#btn-import-snapshot")) {
-        const raw = window.prompt("Paste your teammate's snapshot code:");
-        if (raw) {
-          try {
-            const parsed = JSON.parse(decodeURIComponent(escape(atob(raw.trim()))));
-            if (parsed && Array.isArray(parsed.unlockedCards)) {
-              const base = createDefaultState(parsed.difficulty || "standard", state.view);
-              state = { ...base, ...parsed, view: state.view };
-              saveState();
-              closeModal();
-              renderAll();
-              showToast("Team progress imported!");
-            }
-          } catch (_) {
-            showToast("Invalid snapshot code.");
-          }
-        }
-        return;
-      }
-
-      if (e.target.closest("#btn-settings-view")) {
-        state.view = state.view === "laptop" ? "tv" : "laptop";
-        saveState(true);
-        renderAll();
-        openSyncAndHintsModal(false);
-        return;
-      }
-
-      if (e.target.closest("#btn-settings-audio")) {
-        window.RoseAudio.toggleAmbient();
-        renderAll();
-        openSyncAndHintsModal(false);
-        return;
-      }
-
-      if (e.target.closest("#btn-settings-fullscreen")) {
-        toggleFullscreen();
-        return;
-      }
-
-      if (e.target.closest("#btn-settings-prologue")) {
-        closeModal();
-        state.inPrologue = true;
-        state.prologueStage = 1;
-        renderAll();
-        window.scrollTo({ top: 0, behavior: "smooth" });
-        return;
-      }
-
-      if (e.target.closest("#btn-back-lobby")) {
-        state.started = false;
-        state.onCover = true;
-        closeModal();
-        renderAll();
-        return;
-      }
-
-      if (e.target.closest("#btn-hard-reset")) {
-        const keepView = state.view;
-        const keepDiff = state.difficulty;
-        localStorage.removeItem(STORAGE_KEY);
-        state = createDefaultState(keepDiff, keepView);
-        closeModal();
-        renderAll();
-        return;
-      }
-    });
-
-    document.body.addEventListener("input", (e) => {
-      if (e.target.dataset && e.target.dataset.scratchWho) {
-        const who = e.target.dataset.scratchWho;
-        const field = e.target.dataset.scratchField;
-        if (!state.scratchpad) state.scratchpad = {};
-        if (!state.scratchpad[who]) state.scratchpad[who] = { num: "", note: "" };
-        state.scratchpad[who][field] = e.target.value;
-        saveState();
-      }
-    });
-
-    document.body.addEventListener("change", (e) => {
-      if (e.target.dataset.indKiller) {
-        const kid = e.target.dataset.indKiller;
-        if (!Array.isArray(state.indictment.q1_killers)) state.indictment.q1_killers = [];
-        if (e.target.checked) {
-          if (state.indictment.q1_killers.length >= 2) {
-            e.target.checked = false;
-            showToast("You can select up to 2 names for Question 1A.");
-            return;
-          }
-          if (!state.indictment.q1_killers.includes(kid)) state.indictment.q1_killers.push(kid);
-        } else {
-          state.indictment.q1_killers = state.indictment.q1_killers.filter((x) => x !== kid);
-        }
-        saveState();
-        renderDeductionPanel();
-        return;
-      }
-
-      if (e.target.dataset.indField) {
-        state.indictment[e.target.dataset.indField] = e.target.value;
-        saveState();
-        renderDeductionPanel();
-        return;
-      }
-    });
-
-    document.body.addEventListener("submit", (e) => {
-      if (e.target.id === "form-add-note") {
-        e.preventDefault();
-        const tInp = document.getElementById("note-time-input");
-        const txtInp = document.getElementById("note-text-input");
-        const text = (txtInp.value || "").trim();
-        if (!text) return;
-        state.teamNotes.push({
-          id: "n_" + Date.now(),
-          time: (tInp.value || "NOTE").trim(),
-          text
-        });
-        tInp.value = "";
-        txtInp.value = "";
-        saveState();
-        renderCollectionPanel();
-      }
-    });
-
-    window.addEventListener("keydown", (e) => {
-      if (["INPUT", "TEXTAREA", "SELECT"].includes(document.activeElement?.tagName)) return;
-      const lightboxOpen = !document.getElementById("art-lightbox").classList.contains("hidden");
-      const modalOpen = !document.getElementById("modal-backdrop").classList.contains("hidden");
-
-      if (e.key === "Escape") {
-        if (lightboxOpen) {
-          closeArtLightbox();
-          return;
-        }
-        if (modalOpen) {
-          closeModal();
-          return;
-        }
-      }
-
-      if (lightboxOpen && lightboxGallery.items && (e.key === "ArrowLeft" || e.key === "ArrowRight")) {
-        stepLightboxGallery(e.key === "ArrowLeft" ? -1 : 1);
-        return;
-      }
-
-      if (!lightboxOpen && !modalOpen && state.started && !state.inPrologue) {
-        const stageMap = {
-          "1": "act1",
-          "2": "act2",
-          "3": "act4",
-          "4": "verdict"
-        };
-        if (stageMap[e.key]) {
-          navigateToTopStage(stageMap[e.key]);
-        } else if (e.key === "f" || e.key === "F") {
-          toggleFullscreen();
-        }
-      }
-    });
-  }
-
-  function submitFinalIndictment() {
-    const ans = state.indictment;
-    const killers = Array.isArray(ans.q1_killers) ? ans.q1_killers : [];
-    if (killers.length === 0 || !ans.q1_accomplice || !ans.q2_mask || !ans.q3) {
-      showToast("Please answer all 4 questions before stamping and submitting your Final Verdict!");
-      return;
-    }
-    state.deductionLocked = true;
-    state.act1Completed = true;
-    state.act2Completed = true;
-    state.act3Completed = true;
-    state.act4Step = 1;
-    state.indictmentSubmitted = true;
-    state.activePanel = "verdict";
-    window.RoseAudio.playPianoMotif(true);
-    saveState();
-    renderAll();
-    scrollToTopInstant();
   }
 
   function closeModal() {
     document.getElementById("modal-backdrop").classList.add("hidden");
-    currentModalCardId = null;
   }
 
-  function toggleFullscreen() {
-    if (!document.fullscreenElement) {
-      document.documentElement.requestFullscreen?.().catch(() => {});
+  // ================= COMPARE SIDE-BY-SIDE =================
+  function toggleCompareItem(key) {
+    const idx = state.compareIds.indexOf(key);
+    if (idx >= 0) {
+      state.compareIds.splice(idx, 1);
+      showToast("Removed from Compare tray");
     } else {
-      document.exitFullscreen?.().catch(() => {});
+      if (state.compareIds.length >= 2) {
+        state.compareIds.shift();
+      }
+      state.compareIds.push(key);
+      showToast("Added to Compare Side-by-Side");
+    }
+    saveState();
+    renderAll();
+  }
+
+  function getComparableItems() {
+    const items = [];
+    state.flippedIds.forEach((cid) => {
+      const c = CARD_BY_ID[cid];
+      if (c) items.push({ key: `card:${cid}`, label: `[Clue · S${c.stage}] ${c.title}` });
+    });
+    DATA.characters.forEach((ch) => {
+      items.push({ key: `char:${ch.id}`, label: `[Character] ${ch.codename} · ${ch.name}` });
+    });
+    return items;
+  }
+
+  function renderComparePaneContent(key) {
+    if (!key) {
+      return `<p style="color:var(--text-dim);font-style:italic">Choose a flipped clue or character card above to inspect side by side.</p>`;
+    }
+    if (key.startsWith("card:")) {
+      const c = CARD_BY_ID[key.slice(5)];
+      if (!c) return "";
+      return `
+        ${c.image ? `<img src="${esc(c.image)}" alt="${esc(c.title)}" data-zoom-src="${esc(c.image)}" data-zoom-cap="${esc(c.title)}" style="width:100%;max-height:210px;object-fit:cover;border-radius:8px;margin-bottom:10px;cursor:zoom-in"/>` : ""}
+        <h3 style="font-family:var(--font-serif);color:var(--gold-soft);margin-bottom:6px">${esc(c.title)}</h3>
+        <p style="font-size:0.9rem;margin-bottom:8px">${esc(c.revealedText)}</p>
+        ${renderDiagram(c.diagram)}
+        ${(c.inImageCallouts || []).map((t) => `<div class="in-image-callout">${esc(t)}</div>`).join("")}
+      `;
+    }
+    if (key.startsWith("char:")) {
+      const ch = CHAR_BY_ID[key.slice(5)];
+      if (!ch) return "";
+      return `
+        <div style="display:flex;gap:12px;align-items:center;margin-bottom:10px">
+          <img src="${esc(ch.photo)}" alt="${esc(ch.name)}" data-zoom-src="${esc(ch.photo)}" data-zoom-cap="${esc(ch.codename + ' · ' + ch.name)}" style="width:84px;height:106px;object-fit:cover;border-radius:8px;cursor:zoom-in"/>
+          <div>
+            <div style="font-family:var(--font-serif);font-size:1.1rem;color:${ch.color}">${esc(ch.codename)} · ${esc(ch.name)}</div>
+            <div style="font-size:0.82rem;color:var(--text-muted)">${esc(ch.stats)}</div>
+            <div class="char-fp-box" style="margin-top:8px">
+              ${renderFingerprintSvg(ch.fingerprintId, ch.color, 46)}
+              <span style="font-family:var(--font-mono);font-size:0.72rem;color:var(--text-muted)">Fingerprint</span>
+            </div>
+          </div>
+        </div>
+        <p style="font-size:0.88rem;color:var(--text-muted);margin-bottom:8px">${esc(ch.relation)}</p>
+        <div class="char-quote">${esc(ch.statement)}</div>
+      `;
+    }
+    return "";
+  }
+
+  function openCompareModal() {
+    const items = getComparableItems();
+    const leftKey = state.compareIds[0] || (items[0] ? items[0].key : "");
+    const rightKey = state.compareIds[1] || (items[1] ? items[1].key : "");
+
+    const makeOptions = (selected) =>
+      `<option value="">— Select Clue or Character —</option>` +
+      items.map((it) => `<option value="${esc(it.key)}" ${it.key === selected ? "selected" : ""}>${esc(it.label)}</option>`).join("");
+
+    openModal({
+      kicker: "SIDE-BY-SIDE COMPARISON",
+      title: "Compare Clues & Characters",
+      wide: true,
+      bodyHtml: `
+        <div class="compare-grid">
+          <div class="compare-pane">
+            <select class="compare-select" id="compare-select-left">${makeOptions(leftKey)}</select>
+            <div id="compare-pane-left">${renderComparePaneContent(leftKey)}</div>
+          </div>
+          <div class="compare-pane">
+            <select class="compare-select" id="compare-select-right">${makeOptions(rightKey)}</select>
+            <div id="compare-pane-right">${renderComparePaneContent(rightKey)}</div>
+          </div>
+        </div>
+      `,
+      footerHtml: `<button class="secondary-cta" id="btn-compare-clear" type="button">Clear Tray</button><button class="primary-cta" id="btn-compare-done" type="button">Close</button>`
+    });
+
+    const selL = document.getElementById("compare-select-left");
+    const selR = document.getElementById("compare-select-right");
+    selL.addEventListener("change", () => {
+      state.compareIds[0] = selL.value;
+      document.getElementById("compare-pane-left").innerHTML = renderComparePaneContent(selL.value);
+      saveState();
+      updateTopBar();
+    });
+    selR.addEventListener("change", () => {
+      state.compareIds[1] = selR.value;
+      document.getElementById("compare-pane-right").innerHTML = renderComparePaneContent(selR.value);
+      saveState();
+      updateTopBar();
+    });
+    document.getElementById("btn-compare-clear").addEventListener("click", () => {
+      state.compareIds = [];
+      saveState();
+      closeModal();
+      renderAll();
+    });
+    document.getElementById("btn-compare-done").addEventListener("click", closeModal);
+  }
+
+  // ================= CARD FLIP & READER =================
+  function openCardModal(cardId) {
+    const c = CARD_BY_ID[cardId];
+    if (!c) return;
+    const pinned = state.compareIds.includes(`card:${c.id}`);
+    openModal({
+      kicker: `STAGE ${c.stage} · INVESTIGATED`,
+      title: c.title,
+      bodyHtml: `
+        ${c.image ? `<img src="${esc(c.image)}" alt="${esc(c.title)}" data-zoom-src="${esc(c.image)}" data-zoom-cap="${esc(c.title)}" style="width:100%;max-height:320px;object-fit:cover;border-radius:10px;border:1px solid var(--border-subtle);margin-bottom:14px;cursor:zoom-in"/>` : ""}
+        <p style="font-size:1.02rem;line-height:1.68;margin-bottom:10px">${esc(c.revealedText)}</p>
+        ${renderDiagram(c.diagram)}
+        ${(c.inImageCallouts || []).map((t) => `<div class="in-image-callout">${esc(t)}</div>`).join("")}
+      `,
+      footerHtml: `
+        <button class="secondary-cta" id="btn-modal-compare" type="button">${pinned ? "✓ In Compare Tray" : "⚖️ Put Side-by-Side"}</button>
+        <button class="primary-cta" id="btn-modal-ok" type="button">Done</button>
+      `
+    });
+    document.getElementById("btn-modal-compare").addEventListener("click", () => {
+      toggleCompareItem(`card:${c.id}`);
+      openCompareModal();
+    });
+    document.getElementById("btn-modal-ok").addEventListener("click", closeModal);
+  }
+
+  function promptFlipCard(cardId) {
+    const c = CARD_BY_ID[cardId];
+    if (!c) return;
+    if (state.flippedIds.includes(cardId)) {
+      openCardModal(cardId);
+      return;
+    }
+    if (state.pointsLeft <= 0) {
+      showToast("No Deep-Dive Points left in this stage.");
+      return;
+    }
+    openModal({
+      kicker: "CONFIRM DEEP-DIVE (1 POINT)",
+      title: `Investigate “${c.title}”?`,
+      bodyHtml: `
+        <p style="font-size:1rem;color:var(--text-main);margin-bottom:12px">
+          Are you sure you want to investigate <strong>“${esc(c.title)}”</strong>? Once flipped, it cannot be undone.
+        </p>
+        <p style="font-size:0.9rem;color:var(--text-muted);font-style:italic">Appearance: ${esc(c.previewLook)}</p>
+        <p style="margin-top:12px;font-family:var(--font-mono);font-size:0.82rem;color:var(--gold)">
+          Points after flipping: ${state.pointsLeft - 1} left in Stage ${state.stage}
+        </p>
+      `,
+      footerHtml: `
+        <button class="secondary-cta" id="btn-cancel-flip" type="button">Discuss More</button>
+        <button class="primary-cta" id="btn-confirm-flip" type="button">Flip Open (1 pt)</button>
+      `
+    });
+    document.getElementById("btn-cancel-flip").addEventListener("click", closeModal);
+    document.getElementById("btn-confirm-flip").addEventListener("click", () => {
+      state.pointsLeft = Math.max(0, state.pointsLeft - 1);
+      state.flippedIds.push(cardId);
+      saveState();
+      renderAll();
+      openCardModal(cardId);
+    });
+  }
+
+  function startStage(stageNum) {
+    const st = DATA.stages.find((s) => s.id === stageNum);
+    if (!st) return;
+    state.stage = stageNum;
+    state.pointsLeft = st.points;
+    state.activeTab = "investigate";
+    saveState();
+    renderAll();
+    scrollToTop();
+    showToast(`${st.code}: ${st.title} (${st.points} Deep-Dive Points)`);
+  }
+
+  function enterAccusation() {
+    state.stage = 5;
+    state.activeTab = "accusation";
+    saveState();
+    renderAll();
+    scrollToTop();
+  }
+
+  // ================= RENDERERS =================
+  function renderRules() {
+    const r = DATA.rules;
+    const html = `
+      <h1 class="section-title" style="margin-bottom:6px">${esc(r.title)}</h1>
+      <ul class="rules-list">
+        ${r.bullets.map((b, i) => `<li><span class="rule-num">${i + 1}</span><span>${esc(b)}</span></li>`).join("")}
+      </ul>
+      <div class="eyebrow" style="margin-top:20px">STAGE &amp; POINT SCHEDULE (16 POINTS · 30 CARDS)</div>
+      <table class="data-table">
+        <thead>
+          <tr><th>Stage</th><th>Theme</th><th>New Cards</th><th>Available</th><th>Points</th><th>Unflipped After</th></tr>
+        </thead>
+        <tbody>
+          ${r.stageTable
+            .map(
+              (row) => `<tr>
+              <td><strong>${esc(row.stage)}</strong></td>
+              <td>${esc(row.title)}</td>
+              <td>+${row.added}</td>
+              <td>${row.available}</td>
+              <td style="color:var(--gold-bright);font-weight:700">${row.points} pts</td>
+              <td>${row.remaining}</td>
+            </tr>`
+            )
+            .join("")}
+        </tbody>
+      </table>
+    `;
+    document.getElementById("rules-content").innerHTML = html;
+  }
+
+  function updateTopBar() {
+    const stageLbl = document.getElementById("top-stage-label");
+    const pointsPill = document.getElementById("top-points-pill");
+    const pointsText = document.getElementById("top-points-text");
+    const badgeStage = document.getElementById("badge-stage-num");
+    const badgeFlipped = document.getElementById("badge-flipped-count");
+    const tabAcc = document.getElementById("tab-btn-accusation");
+    const compBadge = document.getElementById("compare-count-badge");
+
+    if (state.stage === 0) {
+      stageLbl.textContent = "Opening · Public Clues";
+      pointsText.textContent = "Opening · 0 pts needed";
+      pointsPill.classList.remove("empty");
+      badgeStage.textContent = "Start";
+    } else if (state.stage >= 1 && state.stage <= 4) {
+      const st = DATA.stages[state.stage - 1];
+      stageLbl.textContent = `${st.code} · ${st.title}`;
+      pointsText.textContent = `Deep-Dive Points: ${state.pointsLeft} left`;
+      pointsPill.classList.toggle("empty", state.pointsLeft === 0);
+      badgeStage.textContent = `S${state.stage}`;
+    } else {
+      stageLbl.textContent = "Finale · Accusation & Truth";
+      pointsText.textContent = "All 16 points spent";
+      pointsPill.classList.add("empty");
+      badgeStage.textContent = "Done";
+    }
+
+    badgeFlipped.textContent = String(state.flippedIds.length);
+
+    const accUnlocked = state.stage === 5 || (state.stage === 4 && state.pointsLeft === 0);
+    tabAcc.disabled = !accUnlocked;
+    tabAcc.innerHTML = accUnlocked ? `<span>⚖️ Accusation</span>` : `<span>🔒 Accusation</span>`;
+
+    const validComp = state.compareIds.filter(Boolean).length;
+    compBadge.textContent = String(validComp);
+    compBadge.classList.toggle("hidden", validComp === 0);
+
+    document.querySelectorAll(".nav-tab-btn").forEach((btn) => {
+      btn.classList.toggle("active", btn.dataset.tab === state.activeTab);
+    });
+  }
+
+  function renderPublicPanel() {
+    const pub = DATA.publicOpening;
+    const subTabs = [
+      { id: "letter", label: "1. Gardener's Letter" },
+      { id: "envelopes", label: "2. Six Envelopes" },
+      { id: "case", label: "3. Case & Body" },
+      { id: "cctv", label: "4. Greenhouse CCTV" },
+      { id: "maps", label: "5. Manor Maps" },
+      { id: "schedule", label: "6. Schedule & Rules" },
+      { id: "characters", label: "7. Character Cards (7)" }
+    ];
+
+    let body = "";
+    if (state.publicSubTab === "letter") {
+      body = `
+        <div class="paper-card letter-grid">
+          <div class="letter-paper">
+            <div class="eyebrow" style="margin-bottom:10px">PUBLIC CLUE · 0 POINTS</div>
+            <h2 style="font-family:var(--font-serif);color:var(--gold-soft);margin-bottom:14px">${esc(pub.gardenerLetter.title)}</h2>
+            <p><strong>${esc(pub.gardenerLetter.salutation)}</strong></p>
+            ${pub.gardenerLetter.paragraphs.map((p) => `<p>${esc(p)}</p>`).join("")}
+            <div class="letter-sig">${esc(pub.gardenerLetter.signature)}</div>
+          </div>
+          <div>
+            <img src="${esc(pub.gardenerLetter.image)}" alt="The Gardener's Letter" data-zoom-src="${esc(pub.gardenerLetter.image)}" data-zoom-cap="The Gardener's Letter" style="width:100%;border-radius:12px;border:1px solid var(--border-strong);cursor:zoom-in"/>
+          </div>
+        </div>
+      `;
+    } else if (state.publicSubTab === "envelopes") {
+      body = `
+        <p style="color:var(--text-muted);margin-bottom:16px">Click any wax-sealed envelope to inspect what its owner fears losing most.</p>
+        <div class="envelopes-grid">
+          ${pub.envelopes
+            .map((env) => {
+              const opened = state.openedEnvelopes.includes(env.id);
+              return `
+                <div class="envelope-card" data-open-envelope="${env.id}">
+                  <div class="wax-seal-row">
+                    <span class="wax-seal" style="background:${env.color}">${esc(env.waxLabel[0])}</span>
+                    <span style="font-family:var(--font-mono);font-size:0.74rem;color:${opened ? "#9ce6cb" : "var(--gold)"}">${opened ? "OPENED" : "CLICK TO OPEN"}</span>
+                  </div>
+                  <h3 style="font-family:var(--font-serif);color:${env.color}">${esc(env.rose)} · ${esc(env.owner)}</h3>
+                  ${
+                    opened
+                      ? `
+                        ${env.image ? `<img src="${esc(env.image)}" alt="${esc(env.itemTitle)}" data-zoom-src="${esc(env.image)}" data-zoom-cap="${esc(env.rose + ' Envelope: ' + env.itemTitle)}" style="width:100%;height:132px;object-fit:cover;border-radius:8px;cursor:zoom-in"/>` : ""}
+                        <div style="font-weight:700;color:var(--gold-soft)">${esc(env.itemTitle)}</div>
+                        <p style="font-size:0.88rem;color:var(--text-muted)">${esc(env.description)}</p>
+                        <div class="in-image-callout">${esc(env.inImageText)}</div>
+                      `
+                      : `<p style="font-size:0.88rem;color:var(--text-dim);font-style:italic">Sealed with ${esc(env.rose.toLowerCase())} wax. Click to break open.</p>`
+                  }
+                </div>
+              `;
+            })
+            .join("")}
+        </div>
+      `;
+    } else if (state.publicSubTab === "case") {
+      body = `
+        <div class="paper-card" style="margin-bottom:18px">
+          <div class="eyebrow">THE CASE</div>
+          <h2 class="section-title" style="margin-bottom:12px">${esc(pub.caseBrief.title)}</h2>
+          <img src="${esc(pub.caseBrief.image)}" alt="Six masks in the Grand Hall" data-zoom-src="${esc(pub.caseBrief.image)}" data-zoom-cap="Rose Manor — Six Masked Guests" style="width:100%;max-height:300px;object-fit:cover;border-radius:10px;border:1px solid var(--border-subtle);margin-bottom:14px;cursor:zoom-in"/>
+          <p style="font-size:1.02rem">${esc(pub.caseBrief.text)}</p>
+        </div>
+        <div class="paper-card">
+          <div class="eyebrow">SCENE &amp; BODY</div>
+          <h2 class="section-title" style="margin-bottom:12px">${esc(pub.sceneAndBody.title)}</h2>
+          <p style="font-size:1.02rem;margin-bottom:14px">${esc(pub.sceneAndBody.text)}</p>
+          <div class="in-image-callout" style="margin-bottom:16px"><strong>Pocket Note:</strong> ${esc(pub.sceneAndBody.pocketNote)}</div>
+          <div class="cards-grid">
+            ${pub.sceneAndBody.images
+              .map(
+                (im) => `
+              <div class="clue-card">
+                <div class="clue-thumb-wrap" data-zoom-src="${esc(im.src)}" data-zoom-cap="${esc(im.caption)}">
+                  <img src="${esc(im.src)}" alt="${esc(im.caption)}"/>
+                </div>
+                <div class="clue-card-body"><p style="font-size:0.86rem;color:var(--text-muted)">${esc(im.caption)}</p></div>
+              </div>`
+              )
+              .join("")}
+          </div>
+        </div>
+      `;
+    } else if (state.publicSubTab === "cctv") {
+      body = `
+        <div class="paper-card">
+          <div class="eyebrow">GREENHOUSE ENTRANCE CAMERA</div>
+          <h2 class="section-title" style="margin-bottom:10px">${esc(pub.greenhouseCctv.title)}</h2>
+          <p style="color:var(--text-muted);margin-bottom:16px">${esc(pub.greenhouseCctv.note)}</p>
+          <img src="${esc(pub.greenhouseCctv.image)}" alt="Greenhouse Entrance CCTV" data-zoom-src="${esc(pub.greenhouseCctv.image)}" data-zoom-cap="Greenhouse Entrance CCTV" style="width:100%;max-height:360px;object-fit:contain;background:#0a0705;border-radius:10px;border:1px solid var(--border-subtle);margin-bottom:16px;cursor:zoom-in"/>
+          <table class="data-table">
+            <thead><tr><th>Time</th><th>Captured Event</th></tr></thead>
+            <tbody>
+              ${pub.greenhouseCctv.frames.map((f) => `<tr><td><strong>${esc(f.time)}</strong></td><td>${esc(f.label)}</td></tr>`).join("")}
+            </tbody>
+          </table>
+        </div>
+      `;
+    } else if (state.publicSubTab === "maps") {
+      body = `
+        <div class="paper-card">
+          <div class="eyebrow">ESTATE ARCHITECTURE</div>
+          <h2 class="section-title" style="margin-bottom:8px">${esc(pub.manorMaps.title)}</h2>
+          <p style="color:var(--gold-soft);font-weight:600;margin-bottom:10px">${esc(pub.manorMaps.travelNote)}</p>
+          <ul style="margin:0 0 18px 20px;color:var(--text-muted);font-size:0.92rem">
+            ${pub.manorMaps.highlights.map((h) => `<li style="margin-bottom:4px">${esc(h)}</li>`).join("")}
+          </ul>
+          <div class="cards-grid">
+            ${pub.manorMaps.plates
+              .map(
+                (pl) => `
+              <div class="clue-card">
+                <div class="clue-thumb-wrap" style="height:210px" data-zoom-src="${esc(pl.src)}" data-zoom-cap="${esc(pl.title)}">
+                  <img src="${esc(pl.src)}" alt="${esc(pl.title)}"/>
+                </div>
+                <div class="clue-card-body">
+                  <div class="clue-card-title">${esc(pl.title)}</div>
+                  <p style="font-size:0.82rem;color:var(--text-dim)">Click map to zoom full-screen</p>
+                </div>
+              </div>`
+              )
+              .join("")}
+          </div>
+        </div>
+      `;
+    } else if (state.publicSubTab === "schedule") {
+      body = `
+        <div class="paper-card" style="margin-bottom:18px">
+          <div class="eyebrow">TIMELINE</div>
+          <h2 class="section-title" style="margin-bottom:10px">${esc(pub.schedule.title)}</h2>
+          <table class="data-table">
+            <thead><tr><th>Time</th><th>Event</th></tr></thead>
+            <tbody>
+              ${pub.schedule.rows.map((r) => `<tr><td><strong>${esc(r.time)}</strong></td><td>${esc(r.event)}</td></tr>`).join("")}
+            </tbody>
+          </table>
+        </div>
+        <div class="paper-card">
+          <div class="eyebrow">MASQUERADE PROTOCOL</div>
+          <h2 class="section-title" style="margin-bottom:8px">${esc(pub.houseRules.title)}</h2>
+          <p style="font-size:1.02rem">${esc(pub.houseRules.text)}</p>
+        </div>
+      `;
+    } else if (state.publicSubTab === "characters") {
+      body = `
+        <p style="color:var(--text-muted);margin-bottom:14px">Unmasked photos taken after the murder, alongside each person's fingerprint, height, relationship, and opening statement. None of the three female guests are wearing earrings.</p>
+        <div class="characters-grid">
+          ${DATA.characters
+            .map((ch) => {
+              const pinned = state.compareIds.includes(`char:${ch.id}`);
+              return `
+                <article class="char-card">
+                  <div class="char-card-top">
+                    <div class="char-portrait-wrap" data-zoom-src="${esc(ch.photo)}" data-zoom-cap="${esc(ch.codename + ' · ' + ch.name)}">
+                      <img src="${esc(ch.photo)}" alt="${esc(ch.name)}"/>
+                    </div>
+                    <div>
+                      <div style="font-family:var(--font-serif);font-size:1.18rem;font-weight:700;color:${ch.color}">${esc(ch.codename)}</div>
+                      <div style="font-size:1.02rem;font-weight:600;color:var(--text-main)">${esc(ch.name)}</div>
+                      <div style="font-size:0.8rem;color:var(--text-muted);margin-top:2px">${esc(ch.stats)}</div>
+                      <div class="char-fp-box">
+                        ${renderFingerprintSvg(ch.fingerprintId, ch.color, 42)}
+                        <span style="font-family:var(--font-mono);font-size:0.7rem;color:var(--text-muted)">Fingerprint</span>
+                      </div>
+                    </div>
+                  </div>
+                  <div class="char-card-body">
+                    <p style="font-size:0.88rem;color:var(--text-muted)">${esc(ch.relation)}</p>
+                    <div class="char-quote">${esc(ch.statement)}</div>
+                    <div style="margin-top:auto;padding-top:6px">
+                      <button class="card-btn ${pinned ? "active-pin" : ""}" data-compare-key="char:${ch.id}" type="button">
+                        ${pinned ? "✓ In Compare Tray" : "⚖️ Compare Fingerprint / Card"}
+                      </button>
+                    </div>
+                  </div>
+                </article>
+              `;
+            })
+            .join("")}
+        </div>
+      `;
+    }
+
+    const startStageBanner =
+      state.stage === 0
+        ? `
+          <div class="discussion-banner">
+            <div>
+              <div class="eyebrow">OPENING COMPLETE?</div>
+              <div style="font-family:var(--font-serif);font-size:1.1rem;color:var(--gold-soft)">
+                All public clues stay available at 0 points throughout the game. Ready to enter Stage 1?
+              </div>
+            </div>
+            <button class="primary-cta" id="btn-enter-stage-1" type="button">Enter Stage 1: The Greenhouse (3 pts) →</button>
+          </div>
+        `
+        : "";
+
+    document.getElementById("panel-public").innerHTML = `
+      <div class="section-header-bar">
+        <div>
+          <div class="eyebrow">OPENING · ALWAYS ACCESSIBLE (0 POINTS)</div>
+          <h1 class="section-title">Public Case Files</h1>
+        </div>
+      </div>
+      <div class="subtab-bar">
+        ${subTabs.map((t) => `<button class="subtab-btn ${state.publicSubTab === t.id ? "active" : ""}" data-public-sub="${t.id}" type="button">${esc(t.label)}</button>`).join("")}
+      </div>
+      ${body}
+      ${startStageBanner}
+    `;
+  }
+
+  function renderClueCardHtml(c, options = {}) {
+    const flipped = options.forceRevealed || state.flippedIds.includes(c.id);
+    const pinned = state.compareIds.includes(`card:${c.id}`);
+    const thumbSrc = flipped ? c.image : c.previewImage;
+    let extraClass = flipped ? "flipped" : "";
+    let keyBadge = "";
+
+    if (options.reviewMode && c.ironclad) {
+      const found = state.flippedIds.includes(c.id);
+      extraClass += found ? " ironclad-found" : " ironclad-missed";
+      keyBadge = found
+        ? `<div class="in-image-callout" style="border-left-color:#2d9d78;color:#9ce6cb"><strong>Key Evidence:</strong> You found it.</div>`
+        : `<div class="in-image-callout" style="border-left-color:#d93848;color:#ffadb5"><strong>Key Evidence:</strong> Available from Stage ${c.stage}.</div>`;
+    }
+
+    return `
+      <article class="clue-card ${extraClass}">
+        <div class="clue-thumb-wrap" data-card-thumb="${c.id}">
+          ${
+            thumbSrc
+              ? `<img src="${esc(thumbSrc)}" alt="${esc(c.title)}"/>`
+              : `<div class="clue-thumb-placeholder">
+                  <span style="font-size:2rem">${c.group === "luggage" ? "🧳" : "🔎"}</span>
+                  <span style="font-family:var(--font-mono);font-size:0.72rem;color:var(--gold)">${flipped ? "VISUAL DIAGRAM INSIDE" : "UNINSPECTED"}</span>
+                </div>`
+          }
+          <span class="clue-stage-chip">Stage ${c.stage}</span>
+          <span class="clue-status-badge ${flipped ? "investigated" : "unflipped"}">${flipped ? "Investigated" : "1 pt"}</span>
+        </div>
+        <div class="clue-card-body">
+          <h3 class="clue-card-title">${esc(c.title)}</h3>
+          ${
+            flipped
+              ? `
+                <p class="clue-card-text">${esc(c.revealedText)}</p>
+                ${keyBadge}
+                <div class="clue-card-actions">
+                  <button class="card-btn" data-open-card="${c.id}" type="button">Inspect Details</button>
+                  ${!options.reviewMode ? `<button class="card-btn ${pinned ? "active-pin" : ""}" data-compare-key="card:${c.id}" type="button">${pinned ? "✓ Compare" : "⚖️ Compare"}</button>` : ""}
+                </div>
+              `
+              : `
+                <p class="clue-card-look">${esc(c.previewLook)}</p>
+                <div class="clue-card-actions">
+                  <button class="card-btn primary" data-flip-card="${c.id}" type="button" ${state.pointsLeft <= 0 ? "disabled" : ""}>
+                    Deep-Dive (1 pt)
+                  </button>
+                </div>
+              `
+          }
+        </div>
+      </article>
+    `;
+  }
+
+  function renderInvestigatePanel() {
+    if (state.stage === 0) {
+      document.getElementById("panel-investigate").innerHTML = `
+        <div class="paper-card" style="text-align:center;padding:42px 24px">
+          <div class="eyebrow">READY TO BEGIN?</div>
+          <h2 class="section-title" style="margin:10px 0 12px">Review the Public Clues First</h2>
+          <p style="color:var(--text-muted);max-width:560px;margin:0 auto 22px">
+            Make sure everyone has seen the Gardener's Letter, the Six Envelopes, the Greenhouse CCTV, and the Character Cards. Then enter Stage 1 with 3 Deep-Dive Points.
+          </p>
+          <div style="display:flex;gap:12px;justify-content:center;flex-wrap:wrap">
+            <button class="secondary-cta" data-goto-tab="public" type="button">← Back to Public Clues</button>
+            <button class="primary-cta" id="btn-enter-stage-1-alt" type="button">Enter Stage 1 (3 pts) →</button>
+          </div>
+        </div>
+      `;
+      return;
+    }
+
+    const activeStageNum = Math.min(4, state.stage);
+    const st = DATA.stages[activeStageNum - 1];
+    const currentStageCards = DATA.cards.filter((c) => c.stage === activeStageNum);
+    const earlierUnflipped = DATA.cards.filter((c) => c.stage < activeStageNum && !state.flippedIds.includes(c.id));
+
+    let currentCardsHtml = "";
+    if (activeStageNum === 3) {
+      const luggageCards = currentStageCards.filter((c) => c.group === "luggage");
+      const otherCards = currentStageCards.filter((c) => c.group !== "luggage");
+      currentCardsHtml = `
+        <div class="group-heading">🧳 Personal Luggage Search (7)</div>
+        <div class="luggage-intro-box">${esc(st.luggageIntro)}</div>
+        <div class="cards-grid">${luggageCards.map((c) => renderClueCardHtml(c)).join("")}</div>
+        <div class="group-heading">🔎 Other New Investigation Points (3)</div>
+        <div class="cards-grid">${otherCards.map((c) => renderClueCardHtml(c)).join("")}</div>
+      `;
+    } else {
+      currentCardsHtml = `
+        <div class="group-heading">✨ New in ${esc(st.code)} (${currentStageCards.length})</div>
+        <div class="cards-grid">${currentCardsHtml}${currentStageCards.map((c) => renderClueCardHtml(c)).join("")}</div>
+      `;
+    }
+
+    const earlierHtml =
+      earlierUnflipped.length > 0
+        ? `
+          <div class="group-heading" style="margin-top:32px">📂 Unchecked from Earlier Stages (${earlierUnflipped.length})</div>
+          <div class="cards-grid">${earlierUnflipped.map((c) => renderClueCardHtml(c)).join("")}</div>
+        `
+        : "";
+
+    let footerBanner = "";
+    if (state.stage >= 1 && state.stage <= 3 && state.pointsLeft === 0) {
+      footerBanner = `
+        <div class="discussion-banner">
+          <div>
+            <div class="eyebrow">STAGE ${state.stage} POINTS SPENT</div>
+            <div style="font-family:var(--font-serif);font-size:1.1rem;color:var(--gold-soft)">
+              You're out of points for this stage. Before moving on, discuss what you've uncovered.
+            </div>
+            <div style="font-size:0.88rem;color:var(--text-muted);margin-top:4px">Discussion: ${esc(st.discussionPrompt)}</div>
+          </div>
+          <button class="primary-cta" id="btn-next-stage" type="button">Enter Stage ${state.stage + 1} →</button>
+        </div>
+      `;
+    } else if (state.stage === 4 && state.pointsLeft === 0) {
+      footerBanner = `
+        <div class="discussion-banner">
+          <div>
+            <div class="eyebrow">ALL 16 POINTS SPENT</div>
+            <div style="font-family:var(--font-serif);font-size:1.12rem;color:var(--gold-soft)">
+              No points left. From here, it's up to you.
+            </div>
+          </div>
+          <button class="primary-cta" id="btn-enter-accusation" type="button">We Know Who Did It →</button>
+        </div>
+      `;
+    } else if (state.stage <= 4) {
+      footerBanner = `
+        <div class="discussion-banner">
+          <div>
+            <div class="eyebrow">TEAM DISCUSSION PROMPT</div>
+            <div style="font-size:0.96rem;color:var(--text-main)">${esc(st.discussionPrompt)}</div>
+          </div>
+          <div style="font-family:var(--font-mono);font-size:0.86rem;color:var(--gold-bright)">
+            ${state.pointsLeft} point${state.pointsLeft === 1 ? "" : "s"} remaining in Stage ${state.stage}
+          </div>
+        </div>
+      `;
+    }
+
+    document.getElementById("panel-investigate").innerHTML = `
+      <div class="section-header-bar">
+        <div>
+          <div class="eyebrow">${esc(st.code)} OF 4 · ${state.flippedIds.length} OF 30 INVESTIGATED</div>
+          <h1 class="section-title">${esc(st.title)}</h1>
+        </div>
+      </div>
+      <div class="gardener-note-banner">
+        <div class="gardener-note-label">THE GARDENER'S NOTE</div>
+        <div class="gardener-note-quote">${esc(st.gardenerNote)}</div>
+      </div>
+      ${currentCardsHtml}
+      ${earlierHtml}
+      ${footerBanner}
+    `;
+  }
+
+  function renderFlippedPanel() {
+    const flippedCards = state.flippedIds.map((id) => CARD_BY_ID[id]).filter(Boolean);
+    document.getElementById("panel-flipped").innerHTML = `
+      <div class="section-header-bar">
+        <div>
+          <div class="eyebrow">EVIDENCE WALL</div>
+          <h1 class="section-title">Investigated Clues (${flippedCards.length})</h1>
+        </div>
+        <button class="secondary-cta" id="btn-flipped-compare" type="button">⚖️ Compare Side-by-Side</button>
+      </div>
+      ${
+        flippedCards.length === 0
+          ? `<div class="paper-card" style="text-align:center;color:var(--text-muted)">No investigation cards flipped yet. Enter Stage 1 to start spending Deep-Dive Points.</div>`
+          : `<div class="cards-grid">${flippedCards.map((c) => renderClueCardHtml(c)).join("")}</div>`
+      }
+    `;
+  }
+
+  function computeEnding() {
+    const accused = state.accusedId;
+    const correctQuiz = DATA.questions.reduce((acc, q, idx) => acc + (state.quizAnswers[idx] === q.correctIndex ? 1 : 0), 0);
+    const ironcladFound = IRONCLAD_IDS.filter((id) => state.flippedIds.includes(id)).length;
+
+    if (accused !== "blue") return "fooled";
+    if (correctQuiz === 3 && ironcladFound >= 2) return "ironclad";
+    if (correctQuiz >= 2 && ironcladFound >= 1) return "master";
+    return "short";
+  }
+
+  function renderAccusationPanel() {
+    const panel = document.getElementById("panel-accusation");
+    const acc = DATA.accusation;
+
+    if (state.accPhase === "speech") {
+      panel.innerHTML = `
+        <div class="gardener-note-banner">
+          <div class="gardener-note-label">THE GARDENER'S FINAL NOTE</div>
+          <div class="gardener-note-quote">${esc(acc.gardenerNote)}</div>
+        </div>
+        <div class="paper-card" style="text-align:center;padding:34px 24px">
+          <div class="eyebrow">STEP 1 OF ACCUSATION</div>
+          <h2 class="section-title" style="margin:8px 0 12px">${esc(acc.speechPrompt)}</h2>
+          <p style="color:var(--text-muted);max-width:600px;margin:0 auto 22px">
+            Review your ${state.flippedIds.length} investigated clues as needed, then give every player one minute to make their case before the group points together.
+          </p>
+          <div class="countdown-box" style="max-width:420px;margin:0 auto 22px">
+            <div class="eyebrow">OPTIONAL 1-MINUTE SPEAKER TIMER</div>
+            <div class="countdown-number" id="speech-timer-display">${speechSeconds}s</div>
+            <div style="display:flex;gap:10px;justify-content:center">
+              <button class="secondary-cta" id="btn-speech-start" type="button">Start 60s</button>
+              <button class="secondary-cta" id="btn-speech-reset" type="button">Reset</button>
+            </div>
+          </div>
+          <div style="display:flex;gap:12px;justify-content:center;flex-wrap:wrap">
+            <button class="secondary-cta" data-goto-tab="flipped" type="button">Review Investigated Clues</button>
+            <button class="primary-cta" id="btn-goto-vote" type="button">Ready to Point &amp; Vote →</button>
+          </div>
+        </div>
+      `;
+      return;
+    }
+
+    if (state.accPhase === "vote") {
+      const counts = SUSPECT_IDS.map((id) => ({ id, count: state.votes[id] || 0 }));
+      const maxVotes = Math.max(...counts.map((c) => c.count));
+      const leaders = maxVotes > 0 ? counts.filter((c) => c.count === maxVotes) : [];
+      const isTie = leaders.length > 1;
+      const leaderChar = leaders.length === 1 ? CHAR_BY_ID[leaders[0].id] : null;
+
+      panel.innerHTML = `
+        <div class="paper-card">
+          <div class="eyebrow">STEP 2 · GROUP ACCUSATION</div>
+          <h2 class="section-title" style="margin-bottom:8px">${esc(acc.countdownPrompt)}</h2>
+          <div class="countdown-box">
+            <div class="countdown-number" id="point-countdown-num">3 · 2 · 1</div>
+            <button class="secondary-cta" id="btn-run-countdown" type="button">▶ Run 3-2-1 Countdown</button>
+          </div>
+
+          <h3 style="font-family:var(--font-serif);color:var(--gold-soft);margin-top:20px">${esc(acc.votePrompt)}</h3>
+          <div class="vote-grid">
+            ${SUSPECT_IDS.map((id) => {
+              const ch = CHAR_BY_ID[id];
+              const v = state.votes[id] || 0;
+              const isLead = maxVotes > 0 && v === maxVotes;
+              return `
+                <div class="vote-card ${isLead ? "leading" : ""}">
+                  <img class="vote-mask-img" src="${esc(ch.maskIcon)}" alt="${esc(ch.codename)}"/>
+                  <div style="font-family:var(--font-serif);font-weight:700;color:${ch.color}">${esc(ch.codename)}</div>
+                  <div style="font-size:0.82rem;color:var(--text-muted)">${esc(ch.name)}</div>
+                  <div class="vote-stepper">
+                    <button class="step-btn" data-vote-dec="${id}" type="button">−</button>
+                    <span class="vote-count-num">${v}</span>
+                    <button class="step-btn" data-vote-inc="${id}" type="button">+</button>
+                  </div>
+                </div>
+              `;
+            }).join("")}
+          </div>
+
+          ${
+            isTie
+              ? `<div class="in-image-callout" style="border-left-color:#d93848;color:#ffadb5;margin-bottom:16px">${esc(acc.tieMessage)}</div>`
+              : leaderChar
+                ? `<div class="in-image-callout" style="margin-bottom:16px">Your team is accusing <strong>${esc(leaderChar.codename)} (${esc(leaderChar.name)})</strong>. Once submitted, this cannot be changed.</div>`
+                : `<p style="color:var(--text-dim);margin-bottom:16px">Enter the vote counts above to lock in your accusation.</p>`
+          }
+
+          <div style="display:flex;justify-content:space-between;gap:12px;flex-wrap:wrap">
+            <button class="secondary-cta" id="btn-vote-back" type="button">← Think Again</button>
+            <button class="primary-cta" id="btn-submit-vote" type="button" ${!leaderChar ? "disabled" : ""}>Submit Accusation →</button>
+          </div>
+        </div>
+      `;
+      return;
+    }
+
+    if (state.accPhase === "quiz") {
+      const q = DATA.questions[state.quizIndex];
+      const chosen = state.quizAnswers[state.quizIndex];
+      const accused = CHAR_BY_ID[state.accusedId];
+
+      panel.innerHTML = `
+        <div class="paper-card">
+          <div class="eyebrow">ACCUSED: ${esc(accused.codename.toUpperCase())} · QUESTION ${state.quizIndex + 1} OF ${DATA.questions.length}</div>
+          <h2 class="section-title" style="margin:8px 0 18px">${esc(q.prompt)}</h2>
+          <div>
+            ${q.options
+              .map(
+                (opt, i) => `
+              <button class="quiz-option-btn ${chosen === i ? "selected" : ""}" data-quiz-opt="${i}" type="button">
+                ${esc(opt)}
+              </button>`
+              )
+              .join("")}
+          </div>
+          <div style="display:flex;justify-content:flex-end;margin-top:16px">
+            <button class="primary-cta" id="btn-quiz-next" type="button" ${chosen === undefined ? "disabled" : ""}>
+              ${state.quizIndex < DATA.questions.length - 1 ? "Next Question →" : "Reveal Ending →"}
+            </button>
+          </div>
+        </div>
+      `;
+      return;
+    }
+
+    if (state.accPhase === "ending") {
+      const end = DATA.endings[state.endingId];
+      const accused = CHAR_BY_ID[state.accusedId];
+      const correctQuiz = DATA.questions.reduce((acc, q, idx) => acc + (state.quizAnswers[idx] === q.correctIndex ? 1 : 0), 0);
+      const ironcladFound = IRONCLAD_IDS.filter((id) => state.flippedIds.includes(id)).length;
+
+      panel.innerHTML = `
+        <div class="paper-card">
+          <div class="eyebrow">${esc(end.badge)}</div>
+          <h1 class="section-title" style="margin:6px 0 16px">${esc(end.title)}</h1>
+          <img class="ending-hero" src="${esc(end.image)}" alt="${esc(end.title)}"/>
+          <div style="font-family:var(--font-serif);font-size:1.1rem;line-height:1.8;margin-bottom:20px">
+            ${end.paragraphs.map((p) => `<p style="margin-bottom:12px">${esc(p.replace("{suspect}", `${accused.codename} (${accused.name})`))}</p>`).join("")}
+          </div>
+          <div class="in-image-callout" style="margin-bottom:20px">
+            Accused: <strong>${esc(accused.codename)}</strong> · Questions Correct: <strong>${correctQuiz}/3</strong> · Key Evidence Found: <strong>${ironcladFound}/3</strong>
+          </div>
+          <div style="display:flex;justify-content:flex-end">
+            <button class="primary-cta" id="btn-goto-truth" type="button">Read the Full Truth →</button>
+          </div>
+        </div>
+      `;
+      return;
+    }
+
+    if (state.accPhase === "truth") {
+      const tr = DATA.truth;
+      const end = DATA.endings[state.endingId];
+      panel.innerHTML = `
+        <div class="paper-card" style="margin-bottom:20px">
+          <div class="eyebrow">THE FULL TRUTH</div>
+          <h1 class="section-title" style="margin-bottom:14px">That Night in Rose Manor</h1>
+          <img class="ending-hero" src="${esc(tr.heroImage)}" alt="The Colorless Rose"/>
+          <table class="data-table">
+            <thead><tr><th>Time</th><th>What Truly Happened</th></tr></thead>
+            <tbody>
+              ${tr.thatNight.map((r) => `<tr><td><strong>${esc(r.time)}</strong></td><td>${esc(r.text)}</td></tr>`).join("")}
+            </tbody>
+          </table>
+        </div>
+
+        <div class="paper-card" style="margin-bottom:20px">
+          <div class="eyebrow">SIX ATTEMPTS</div>
+          <h2 class="section-title" style="margin-bottom:10px">The Six Thorns</h2>
+          <table class="data-table">
+            <thead><tr><th>Rose</th><th>What They Did</th><th>Why It Failed</th></tr></thead>
+            <tbody>
+              ${tr.sixThorns.map((r) => `<tr><td style="color:${r.color};font-weight:700">${esc(r.rose)}</td><td>${esc(r.act)}</td><td>${esc(r.whyFailed)}</td></tr>`).join("")}
+            </tbody>
+          </table>
+          <div class="in-image-callout" style="margin-top:16px"><strong>The Fatal Wound:</strong> ${esc(tr.fatalWoundSummary)}</div>
+        </div>
+
+        <div class="paper-card" style="margin-bottom:20px">
+          <div class="eyebrow">TWENTY YEARS AGO</div>
+          <h2 class="section-title" style="margin-bottom:10px">Truth Behind the Six Envelopes</h2>
+          <table class="data-table">
+            <thead><tr><th>Envelope</th><th>What You Didn't Know</th></tr></thead>
+            <tbody>
+              ${tr.envelopesTruth.map((r) => `<tr><td style="color:${r.color};font-weight:700">${esc(r.rose)}</td><td>${esc(r.truth)}</td></tr>`).join("")}
+            </tbody>
+          </table>
+        </div>
+
+        <div class="paper-card" style="margin-bottom:20px">
+          <div class="eyebrow">CONFESSION</div>
+          <h2 class="section-title" style="margin-bottom:12px">Blue Rose's Confession</h2>
+          <img class="ending-hero" src="${esc(tr.confessionImage)}" alt="Blue Rose's Confession"/>
+          <div style="font-family:var(--font-serif);font-size:1.08rem;font-style:italic;line-height:1.85">
+            ${tr.confession.map((p) => `<p style="margin-bottom:12px">${esc(p)}</p>`).join("")}
+          </div>
+          <div style="display:flex;justify-content:flex-end;margin-top:20px">
+            <button class="primary-cta" id="btn-truth-next" type="button">
+              ${end.allowEnvelopeChoice ? "Decide the Fate of the Envelopes →" : "See Post-Game Review (All 30 Clues) →"}
+            </button>
+          </div>
+        </div>
+      `;
+      return;
+    }
+
+    if (state.accPhase === "envelope_choice") {
+      const ec = DATA.envelopeChoice;
+      const chosen = ec.options.find((o) => o.id === state.envelopeChoiceId);
+      panel.innerHTML = `
+        <div class="paper-card">
+          <div class="eyebrow">FINAL CHOICE</div>
+          <h1 class="section-title" style="margin-bottom:10px">${esc(ec.prompt)}</h1>
+          ${
+            !chosen
+              ? `<div class="choice-two-col">
+                  ${ec.options
+                    .map(
+                      (o) => `
+                    <button class="choice-card-btn" data-env-choice="${o.id}" type="button">
+                      <div style="font-family:var(--font-serif);font-size:1.18rem;color:var(--gold-soft);font-weight:700">${esc(o.title)}</div>
+                      <span style="font-size:0.86rem;color:var(--text-muted)">Click to choose this epilogue →</span>
+                    </button>`
+                    )
+                    .join("")}
+                </div>`
+              : `
+                <img class="ending-hero" src="${esc(chosen.image)}" alt="${esc(chosen.title)}" style="margin-top:14px"/>
+                <h2 style="font-family:var(--font-serif);color:var(--gold-bright);margin-bottom:10px">${esc(chosen.title)}</h2>
+                <p style="font-family:var(--font-serif);font-size:1.12rem;line-height:1.8;margin-bottom:22px">${esc(chosen.outcome)}</p>
+                <div style="display:flex;justify-content:flex-end">
+                  <button class="primary-cta" id="btn-goto-review" type="button">Open Post-Game Review (All 30 Clues) →</button>
+                </div>
+              `
+          }
+        </div>
+      `;
+      return;
+    }
+
+    if (state.accPhase === "review") {
+      panel.innerHTML = `
+        <div class="section-header-bar">
+          <div>
+            <div class="eyebrow">POST-GAME REVIEW</div>
+            <h1 class="section-title">${esc(DATA.review.title)}</h1>
+            <p style="color:var(--text-muted);margin-top:4px">
+              30 investigation points — you inspected ${state.flippedIds.length}. Now, all 30 are flipped open.
+            </p>
+          </div>
+          <div style="display:flex;gap:10px;flex-wrap:wrap">
+            <button class="secondary-cta" id="btn-share-result" type="button">📤 Share with Friends</button>
+            <button class="primary-cta" id="btn-play-again" type="button">🔄 Play Again</button>
+          </div>
+        </div>
+        <div class="gardener-note-banner" style="display:flex;align-items:center;gap:16px;flex-wrap:wrap">
+          ${renderEarringSvg(50)}
+          <div>
+            <div class="gardener-note-label">HIDDEN VISUAL DETAIL · THE EARRING</div>
+            <div style="color:#fff3de">${esc(DATA.review.earringCallout)}</div>
+          </div>
+        </div>
+        <div class="cards-grid">
+          ${DATA.cards.map((c) => renderClueCardHtml(c, { forceRevealed: true, reviewMode: true })).join("")}
+        </div>
+      `;
     }
   }
 
-  // ================= WARM CANDLELIT STORM RAIN CANVAS =================
-  function initRainCanvas() {
+  function renderAll() {
+    applyView();
+    syncAudioButtons();
+
+    const home = document.getElementById("screen-home");
+    const rules = document.getElementById("screen-rules");
+    const topBar = document.getElementById("top-bar");
+    const shell = document.getElementById("app-shell");
+
+    home.classList.toggle("hidden", state.screen !== "home");
+    rules.classList.toggle("hidden", state.screen !== "rules");
+    topBar.classList.toggle("hidden", state.screen !== "game");
+    shell.classList.toggle("hidden", state.screen !== "game");
+
+    if (state.screen === "home") {
+      const saved = loadSavedState();
+      document.getElementById("btn-home-resume").classList.toggle("hidden", !saved || saved.screen === "home");
+      return;
+    }
+
+    if (state.screen === "rules") {
+      renderRules();
+      return;
+    }
+
+    updateTopBar();
+    ["public", "investigate", "flipped", "accusation"].forEach((t) => {
+      document.getElementById(`panel-${t}`).classList.toggle("hidden", state.activeTab !== t);
+    });
+
+    if (state.activeTab === "public") renderPublicPanel();
+    if (state.activeTab === "investigate") renderInvestigatePanel();
+    if (state.activeTab === "flipped") renderFlippedPanel();
+    if (state.activeTab === "accusation") renderAccusationPanel();
+  }
+
+  function openSettingsMenu() {
+    openModal({
+      kicker: "GAME MENU",
+      title: "Settings & Progress",
+      bodyHtml: `
+        <div style="display:flex;flex-direction:column;gap:12px">
+          <button class="secondary-cta" id="menu-view-rules" type="button">📜 View Rules &amp; Stage Table</button>
+          <button class="secondary-cta" id="menu-toggle-view" type="button">${state.view === "tv" ? "💻 Switch to Laptop View" : "📺 Switch to TV / Projector View"}</button>
+          <button class="secondary-cta" id="menu-toggle-audio" type="button">${!window.RoseAudio || window.RoseAudio.isMuted() ? "🔊 Turn Storm Music ON" : "🔇 Turn Storm Music OFF"}</button>
+          <button class="primary-cta" id="menu-reset-game" type="button" style="margin-top:8px">🔄 Start a Fresh Game</button>
+        </div>
+      `,
+      footerHtml: `<button class="secondary-cta" id="menu-close" type="button">Close</button>`
+    });
+    document.getElementById("menu-view-rules").addEventListener("click", () => {
+      closeModal();
+      state.screen = "rules";
+      renderAll();
+    });
+    document.getElementById("menu-toggle-view").addEventListener("click", () => {
+      toggleView();
+      closeModal();
+    });
+    document.getElementById("menu-toggle-audio").addEventListener("click", () => {
+      toggleAudio();
+      closeModal();
+    });
+    document.getElementById("menu-reset-game").addEventListener("click", () => {
+      if (confirm("Reset all progress and start a new game?")) {
+        localStorage.removeItem(STORAGE_KEY);
+        state = createDefaultState(state.view);
+        closeModal();
+        renderAll();
+      }
+    });
+    document.getElementById("menu-close").addEventListener("click", closeModal);
+  }
+
+  // ================= EVENT DELEGATION =================
+  function bindEvents() {
+    document.getElementById("btn-home-start").addEventListener("click", () => {
+      state = createDefaultState(state.view);
+      state.screen = "rules";
+      saveState();
+      renderAll();
+      scrollToTop();
+    });
+
+    document.getElementById("btn-home-resume").addEventListener("click", () => {
+      const saved = loadSavedState();
+      if (saved) {
+        state = saved;
+        state.screen = "game";
+        renderAll();
+        scrollToTop();
+      }
+    });
+
+    document.getElementById("btn-rules-back").addEventListener("click", () => {
+      state.screen = state.stage > 0 ? "game" : "home";
+      renderAll();
+    });
+
+    document.getElementById("btn-rules-ready").addEventListener("click", () => {
+      state.screen = "game";
+      if (state.stage === 0) state.activeTab = "public";
+      saveState();
+      renderAll();
+      scrollToTop();
+    });
+
+    document.getElementById("home-audio-btn").addEventListener("click", toggleAudio);
+    document.getElementById("rules-audio-btn").addEventListener("click", toggleAudio);
+    document.getElementById("btn-toggle-audio").addEventListener("click", toggleAudio);
+    document.getElementById("home-view-btn").addEventListener("click", toggleView);
+    document.getElementById("btn-toggle-view").addEventListener("click", toggleView);
+    document.getElementById("btn-open-compare").addEventListener("click", openCompareModal);
+    document.getElementById("btn-open-menu").addEventListener("click", openSettingsMenu);
+    document.getElementById("btn-home-logo").addEventListener("click", () => {
+      state.activeTab = "public";
+      saveState();
+      renderAll();
+    });
+
+    document.querySelectorAll(".nav-tab-btn").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        if (btn.disabled) return;
+        const tab = btn.dataset.tab;
+        if (tab === "accusation" && state.stage < 5) {
+          enterAccusation();
+          return;
+        }
+        state.activeTab = tab;
+        saveState();
+        renderAll();
+        scrollToTop();
+      });
+    });
+
+    document.getElementById("btn-modal-close").addEventListener("click", closeModal);
+    document.getElementById("modal-backdrop").addEventListener("click", (e) => {
+      if (e.target.id === "modal-backdrop") closeModal();
+    });
+    document.getElementById("btn-close-lightbox").addEventListener("click", closeLightbox);
+    document.getElementById("art-lightbox").addEventListener("click", (e) => {
+      if (e.target.id === "art-lightbox") closeLightbox();
+    });
+    document.addEventListener("keydown", (e) => {
+      if (e.key === "Escape") {
+        closeLightbox();
+        closeModal();
+      }
+    });
+
+    // Delegated clicks inside main shell & modals
+    document.addEventListener("click", (e) => {
+      const zoomEl = e.target.closest("[data-zoom-src]");
+      if (zoomEl) {
+        openLightbox(zoomEl.dataset.zoomSrc, zoomEl.dataset.zoomCap || "");
+        return;
+      }
+
+      const subBtn = e.target.closest("[data-public-sub]");
+      if (subBtn) {
+        state.publicSubTab = subBtn.dataset.publicSub;
+        saveState();
+        renderPublicPanel();
+        return;
+      }
+
+      const envCard = e.target.closest("[data-open-envelope]");
+      if (envCard) {
+        const eid = envCard.dataset.openEnvelope;
+        if (!state.openedEnvelopes.includes(eid)) {
+          state.openedEnvelopes.push(eid);
+          saveState();
+          renderPublicPanel();
+        }
+        return;
+      }
+
+      if (e.target.id === "btn-enter-stage-1" || e.target.id === "btn-enter-stage-1-alt") {
+        startStage(1);
+        return;
+      }
+
+      if (e.target.id === "btn-next-stage") {
+        startStage(state.stage + 1);
+        return;
+      }
+
+      if (e.target.id === "btn-enter-accusation") {
+        enterAccusation();
+        return;
+      }
+
+      const gotoTab = e.target.closest("[data-goto-tab]");
+      if (gotoTab) {
+        state.activeTab = gotoTab.dataset.gotoTab;
+        saveState();
+        renderAll();
+        scrollToTop();
+        return;
+      }
+
+      const flipBtn = e.target.closest("[data-flip-card]");
+      if (flipBtn) {
+        promptFlipCard(flipBtn.dataset.flipCard);
+        return;
+      }
+
+      const openCardBtn = e.target.closest("[data-open-card]");
+      if (openCardBtn) {
+        openCardModal(openCardBtn.dataset.openCard);
+        return;
+      }
+
+      const thumbEl = e.target.closest("[data-card-thumb]");
+      if (thumbEl) {
+        const cid = thumbEl.dataset.cardThumb;
+        if (state.flippedIds.includes(cid) || state.accPhase === "review") {
+          openCardModal(cid);
+        } else {
+          promptFlipCard(cid);
+        }
+        return;
+      }
+
+      const cmpBtn = e.target.closest("[data-compare-key]");
+      if (cmpBtn) {
+        toggleCompareItem(cmpBtn.dataset.compareKey);
+        return;
+      }
+
+      if (e.target.id === "btn-flipped-compare") {
+        openCompareModal();
+        return;
+      }
+
+      // Accusation flow
+      if (e.target.id === "btn-speech-start") {
+        if (speechTimerInterval) clearInterval(speechTimerInterval);
+        speechTimerInterval = setInterval(() => {
+          speechSeconds = Math.max(0, speechSeconds - 1);
+          const disp = document.getElementById("speech-timer-display");
+          if (disp) disp.textContent = `${speechSeconds}s`;
+          if (speechSeconds === 0) clearInterval(speechTimerInterval);
+        }, 1000);
+        return;
+      }
+
+      if (e.target.id === "btn-speech-reset") {
+        if (speechTimerInterval) clearInterval(speechTimerInterval);
+        speechSeconds = 60;
+        const disp = document.getElementById("speech-timer-display");
+        if (disp) disp.textContent = "60s";
+        return;
+      }
+
+      if (e.target.id === "btn-goto-vote") {
+        if (speechTimerInterval) clearInterval(speechTimerInterval);
+        state.accPhase = "vote";
+        saveState();
+        renderAccusationPanel();
+        scrollToTop();
+        return;
+      }
+
+      if (e.target.id === "btn-run-countdown") {
+        if (countdownInterval) clearInterval(countdownInterval);
+        const steps = ["3", "2", "1", "POINT NOW!"];
+        let idx = 0;
+        const el = document.getElementById("point-countdown-num");
+        if (el) el.textContent = steps[0];
+        countdownInterval = setInterval(() => {
+          idx += 1;
+          if (el && steps[idx]) el.textContent = steps[idx];
+          if (idx >= steps.length - 1) clearInterval(countdownInterval);
+        }, 900);
+        return;
+      }
+
+      const incBtn = e.target.closest("[data-vote-inc]");
+      if (incBtn) {
+        const id = incBtn.dataset.voteInc;
+        state.votes[id] = (state.votes[id] || 0) + 1;
+        saveState();
+        renderAccusationPanel();
+        return;
+      }
+
+      const decBtn = e.target.closest("[data-vote-dec]");
+      if (decBtn) {
+        const id = decBtn.dataset.voteDec;
+        state.votes[id] = Math.max(0, (state.votes[id] || 0) - 1);
+        saveState();
+        renderAccusationPanel();
+        return;
+      }
+
+      if (e.target.id === "btn-vote-back") {
+        state.accPhase = "speech";
+        saveState();
+        renderAccusationPanel();
+        return;
+      }
+
+      if (e.target.id === "btn-submit-vote") {
+        const counts = SUSPECT_IDS.map((id) => ({ id, count: state.votes[id] || 0 }));
+        const maxVotes = Math.max(...counts.map((c) => c.count));
+        const leaders = counts.filter((c) => c.count === maxVotes);
+        if (maxVotes <= 0 || leaders.length !== 1) return;
+        state.accusedId = leaders[0].id;
+        state.accPhase = "quiz";
+        state.quizIndex = 0;
+        state.quizAnswers = [];
+        saveState();
+        renderAccusationPanel();
+        scrollToTop();
+        return;
+      }
+
+      const qOpt = e.target.closest("[data-quiz-opt]");
+      if (qOpt) {
+        state.quizAnswers[state.quizIndex] = Number(qOpt.dataset.quizOpt);
+        saveState();
+        renderAccusationPanel();
+        return;
+      }
+
+      if (e.target.id === "btn-quiz-next") {
+        if (state.quizIndex < DATA.questions.length - 1) {
+          state.quizIndex += 1;
+        } else {
+          state.endingId = computeEnding();
+          state.accPhase = "ending";
+        }
+        saveState();
+        renderAccusationPanel();
+        scrollToTop();
+        return;
+      }
+
+      if (e.target.id === "btn-goto-truth") {
+        state.accPhase = "truth";
+        saveState();
+        renderAccusationPanel();
+        scrollToTop();
+        return;
+      }
+
+      if (e.target.id === "btn-truth-next") {
+        const end = DATA.endings[state.endingId];
+        state.accPhase = end && end.allowEnvelopeChoice ? "envelope_choice" : "review";
+        saveState();
+        renderAccusationPanel();
+        scrollToTop();
+        return;
+      }
+
+      const envChoice = e.target.closest("[data-env-choice]");
+      if (envChoice) {
+        state.envelopeChoiceId = envChoice.dataset.envChoice;
+        saveState();
+        renderAccusationPanel();
+        return;
+      }
+
+      if (e.target.id === "btn-goto-review") {
+        state.accPhase = "review";
+        saveState();
+        renderAccusationPanel();
+        scrollToTop();
+        return;
+      }
+
+      if (e.target.id === "btn-share-result") {
+        const end = DATA.endings[state.endingId];
+        const correctQuiz = DATA.questions.reduce((acc, q, idx) => acc + (state.quizAnswers[idx] === q.correctIndex ? 1 : 0), 0);
+        const ironcladFound = IRONCLAD_IDS.filter((id) => state.flippedIds.includes(id)).length;
+        const summary = `🥀 Rose Manor: Death of the Gardener\nEnding: ${end ? end.title : ""}\nQuiz: ${correctQuiz}/3 · Key Evidence: ${ironcladFound}/3 (${state.flippedIds.length}/30 clues inspected)`;
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          navigator.clipboard.writeText(summary).then(() => showToast("Result copied to clipboard!"));
+        } else {
+          showToast(summary);
+        }
+        return;
+      }
+
+      if (e.target.id === "btn-play-again") {
+        localStorage.removeItem(STORAGE_KEY);
+        state = createDefaultState(state.view);
+        renderAll();
+        scrollToTop();
+      }
+    });
+  }
+
+  // ================= RAIN BACKDROP =================
+  function initRain() {
     const canvas = document.getElementById("rain-canvas");
     if (!canvas) return;
     const ctx = canvas.getContext("2d");
-    let w = (canvas.width = window.innerWidth);
-    let h = (canvas.height = window.innerHeight);
-
-    window.addEventListener("resize", () => {
-      w = canvas.width = window.innerWidth;
-      h = canvas.height = window.innerHeight;
-    });
-
-    const drops = Array.from({ length: 70 }, () => ({
-      x: Math.random() * w,
-      y: Math.random() * h,
-      len: 12 + Math.random() * 20,
-      speed: 3.5 + Math.random() * 4.5,
-      alpha: 0.06 + Math.random() * 0.14
-    }));
-
-    function frame() {
-      ctx.clearRect(0, 0, w, h);
-      ctx.lineWidth = 1;
-      for (const d of drops) {
-        ctx.strokeStyle = `rgba(232, 208, 172, ${d.alpha})`;
-        ctx.beginPath();
-        ctx.moveTo(d.x, d.y);
-        ctx.lineTo(d.x - 2.5, d.y + d.len);
-        ctx.stroke();
-        d.y += d.speed;
-        d.x -= 0.4;
-        if (d.y > h) {
-          d.y = -25;
-          d.x = Math.random() * w;
-        }
-      }
-      requestAnimationFrame(frame);
+    let drops = [];
+    function resize() {
+      canvas.width = window.innerWidth;
+      canvas.height = window.innerHeight;
+      drops = Array.from({ length: 70 }, () => ({
+        x: Math.random() * canvas.width,
+        y: Math.random() * canvas.height,
+        len: 10 + Math.random() * 14,
+        speed: 4 + Math.random() * 6
+      }));
     }
-    requestAnimationFrame(frame);
+    resize();
+    window.addEventListener("resize", resize);
+    function tick() {
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+      ctx.strokeStyle = "rgba(218, 190, 145, 0.25)";
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      drops.forEach((d) => {
+        ctx.moveTo(d.x, d.y);
+        ctx.lineTo(d.x - 2, d.y + d.len);
+        d.y += d.speed;
+        d.x -= 0.7;
+        if (d.y > canvas.height) {
+          d.y = -d.len;
+          d.x = Math.random() * canvas.width;
+        }
+      });
+      ctx.stroke();
+      requestAnimationFrame(tick);
+    }
+    tick();
   }
 
-  // ================= BOOTSTRAP =================
-  initRainCanvas();
-  bindEvents();
-  checkLiveServer().then(() => renderAll());
-  renderAll();
+  // ================= BOOT =================
+  function init() {
+    const saved = loadSavedState();
+    if (saved) state.view = saved.view || "laptop";
+    bindEvents();
+    initRain();
+    renderAll();
+  }
+
+  if (document.readyState === "loading") {
+    document.addEventListener("DOMContentLoaded", init);
+  } else {
+    init();
+  }
 })();
