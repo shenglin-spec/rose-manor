@@ -617,7 +617,7 @@
 
   // ================= AUDIO & VIEW HELPERS =================
   function syncAudioButtons() {
-    const isMuted = !window.RoseAudio || window.RoseAudio.isMuted();
+    const isMuted = !window.RoseAudio || !window.RoseAudio.isEnabled();
     const label = isMuted ? "🔇 Music: OFF" : "🔊 Music: ON";
     ["home-audio-btn", "rules-audio-btn"].forEach((id) => {
       const el = document.getElementById(id);
@@ -629,7 +629,7 @@
 
   function toggleAudio() {
     if (!window.RoseAudio) return;
-    window.RoseAudio.toggleMute();
+    window.RoseAudio.toggleAmbient();
     syncAudioButtons();
   }
 
@@ -1659,7 +1659,7 @@
         <div style="display:flex;flex-direction:column;gap:12px">
           <button class="secondary-cta" id="menu-view-rules" type="button">📜 View Rules &amp; Stage Table</button>
           <button class="secondary-cta" id="menu-toggle-view" type="button">${state.view === "tv" ? "💻 Switch to Laptop View" : "📺 Switch to TV / Projector View"}</button>
-          <button class="secondary-cta" id="menu-toggle-audio" type="button">${!window.RoseAudio || window.RoseAudio.isMuted() ? "🔊 Turn Storm Music ON" : "🔇 Turn Storm Music OFF"}</button>
+          <button class="secondary-cta" id="menu-toggle-audio" type="button">${!window.RoseAudio || !window.RoseAudio.isEnabled() ? "🔊 Turn Storm Music ON" : "🔇 Turn Storm Music OFF"}</button>
           <button class="primary-cta" id="menu-reset-game" type="button" style="margin-top:8px">🔄 Start a Fresh Game</button>
         </div>
       `,
